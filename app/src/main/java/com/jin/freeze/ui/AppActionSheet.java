@@ -217,8 +217,9 @@ public final class AppActionSheet {
                 frozen ? "解冻" : "冻结", actions::toggleFreeze, fg, iconFg);
         // 隐藏与冻结/解冻相互独立：开了隐藏模式，或当前就是隐藏态时，额外给一行
         if (actions.hideMode() || hidden) {
+            // 与快面板「隐藏应用」同一套机器人图标：隐藏带斜杠、取消隐藏不带斜杠
             addItem(c, content, sheet,
-                    hidden ? R.drawable.ic_qp_eye : R.drawable.ic_qp_eye_off,
+                    hidden ? R.drawable.ic_qp_robot : R.drawable.ic_qp_robot_off,
                     hidden ? "取消隐藏" : "隐藏", actions::toggleHide, fg, iconFg);
         }
         if (actions.tagMoveEnabled()) {

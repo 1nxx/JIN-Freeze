@@ -39,6 +39,12 @@ final class WallpaperSource {
 
     /** 快速模糊的降采样上限（像素）：首帧先挂这张，几十毫秒内算完，绝不露清晰原图。 */
     private static final int QUICK_MAX = 420;
+    /**
+     * 最终模糊图的降采样上限（最长边像素）：模糊背景的高频细节本来就被抹掉，
+     * 不需要全分辨率。降到 960 后 blurBitmap 与 softBlur 临时数组都小一个数量级，
+     * WallpaperDrawable 会 cover 放大铺满，肉眼无差别。
+     */
+    private static final int BLUR_MAX = 960;
 
     /** 拖动「壁纸模糊度」时的实时档位：-1 表示没在拖，按偏好里的值走。 */
     private static final int[] liveBlur = {-1, -1};
@@ -102,7 +108,12 @@ final class WallpaperSource {
         if (key.equals(blurKey[m]) && blurBitmap[m] != null && !blurBitmap[m].isRecycled()) {
             return blurBitmap[m];
         }
-        Bitmap out = softBlur(src, p);
+        // 先降采样再模糊：小图做卷积，内存与 CPU 都省一个数量级
+        Bitmap small = downscale(src, BLUR_MAX);
+        Bitmap out = softBlur(small, p);
+        if (small != src) {
+            small.recycle();
+        }
         blurKey[m] = key;
         blurBitmap[m] = out;
         return out;
@@ -261,6 +272,20 @@ final class WallpaperSource {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /** 最长边不超过 max 的等比缩图；已经不超就返回原图（调用方据此判断是否回收）。 */
+    private static Bitmap downscale(Bitmap src, int max) {
+        int w = src.getWidth();
+        int h = src.getHeight();
+        int longest = Math.max(w, h);
+        if (longest <= max) {
+            return src;
+        }
+        float scale = (float) max / longest;
+        int dw = Math.max(1, Math.round(w * scale));
+        int dh = Math.max(1, Math.round(h * scale));
+        return Bitmap.createScaledBitmap(src, dw, dh, true);
     }
 
     /**

@@ -198,6 +198,7 @@ public class FreezeListActivity extends BaseActivity {
     private static final int TAG_MODE_SWIPE = 0;
     private static final int TAG_MODE_LOCK = 1;
     private static final int TAG_MODE_BG = 2;
+
     /** 左右两侧「靠内」的边缘触发区宽度（dp，20–200），两边分开设置。 */
     private static final String KEY_GESTURE_EDGE_LEFT = "gesture_edge_left_dp";
     private static final String KEY_GESTURE_EDGE_RIGHT = "gesture_edge_right_dp";
@@ -533,6 +534,7 @@ public class FreezeListActivity extends BaseActivity {
             }
             hideMode = HideSupport.modeOn(FreezeListActivity.this)
                     && HideSupport.available(FreezeListActivity.this);
+            refreshChannelNames();
             reload();
         }
     };
@@ -580,8 +582,16 @@ public class FreezeListActivity extends BaseActivity {
     private int navBottomInsetPx;
     /** 长按冻结按钮浮出的一键解冻小图标。 */
     private View unfreezeFab;
-    /** 设置页「静默打开置灰图标」勾选框：后台延时冻结打开时要跟着一起勾上。 */
+    /** 设置页「静默打开置灰图标」勾选框：应用回后台定时冻结打开时要跟着一起勾上。 */
     private CheckBox silentOpenChildBox;
+    /** 专属 LSPosed 里会随「显示图标 / 隐藏图标」改名的开关：划卡、锁屏、应用回后台定时。 */
+    private CheckBox lspSwipeNameBox;
+    private CheckBox lspLockNameBox;
+    private CheckBox lspBgNameBox;
+    /** 专属 Shizuku 里会随「显示图标 / 隐藏图标」改名的开关：划卡、锁屏、应用回后台定时。 */
+    private CheckBox szSwipeNameBox;
+    private CheckBox szLockNameBox;
+    private CheckBox szBgNameBox;
     /** 移动图标模式覆盖在冻结按钮上的「完成」勾选。 */
     private View moveDoneFab;
     private boolean fabExpanded;
@@ -3488,6 +3498,7 @@ public class FreezeListActivity extends BaseActivity {
         loadAppTabs();
         // 磁贴可能临时关掉隐藏应用模式：回到页面重读一次，操作菜单与标识跟着变
         hideMode = HideSupport.modeOn(this) && HideSupport.available(this);
+        refreshChannelNames();
         // 每次回到页面都重新读一次系统真值
         reload();
         // 授权管理器里点完「允许」回到凚时自动重测：失败缓存有 TTL，这里强制重来一次
@@ -4626,6 +4637,31 @@ public class FreezeListActivity extends BaseActivity {
         return s;
     }
 
+    /** 说明卡片正文：标题「…」与每行「·功能名：」都用主色加粗，其余保持次要色。 */
+    private CharSequence styledHintBody(String text) {
+        android.text.SpannableString s = new android.text.SpannableString(text);
+        int start = text.indexOf('「');
+        int end = start < 0 ? -1 : text.indexOf('」', start);
+        if (start >= 0 && end > start) {
+            s.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                    start, end + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            s.setSpan(new android.text.style.ForegroundColorSpan(Ui.wpPrimary(this)),
+                    start, end + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?m)^·\\s*([^：:\\n]{1,24})[：:]").matcher(text);
+        int color = Ui.wpPrimary(this);
+        while (m.find()) {
+            int ns = m.start(1);
+            int ne = m.end(1);
+            s.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                    ns, ne, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            s.setSpan(new android.text.style.ForegroundColorSpan(color),
+                    ns, ne, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return s;
+    }
+
     /** 「（查看说明）」共用说明卡片：左下「不再提示」（永久隐藏该条后缀），右下「返回」。 */
     private void showHintCard(String bodyText, String id, TextView titleView, String baseTitle) {
         int padH = Ui.dp(this, 18);
@@ -4634,7 +4670,7 @@ public class FreezeListActivity extends BaseActivity {
         card.setPadding(padH, Ui.dp(this, 16), padH, Ui.dp(this, 6));
 
         TextView body = new TextView(this);
-        body.setText(boldHintTitle(bodyText));
+        body.setText(styledHintBody(bodyText));
         body.setTextSize(12);
         body.setTextColor(getColor(R.color.text_secondary));
         card.addView(body, new LinearLayout.LayoutParams(
@@ -4699,9 +4735,9 @@ public class FreezeListActivity extends BaseActivity {
     private void showLspHintDialog(TextView titleView) {
         String text = "「专属 LSPosed」\n"
                 + "·激活后重启，无需常驻后台；\n"
-                + "·划卡冻结:滑动最近任务卡片冻结；\n"
-                + "·锁屏定时冻结:锁屏计时，亮屏重计；\n"
-                + "·后台延时冻结:退到后台按设定秒数暂停；放音、前台服务、分屏小窗不冻，但划掉后台立即暂停；\n"
+                + "·划卡冻结/暂停:滑动最近任务卡片冻结，显示图标模式为暂停，开启隐藏应用模式则隐藏；\n"
+                + "·锁屏冻结/暂停:锁屏计时，亮屏重计，显示图标模式为暂停，开启隐藏应用模式则隐藏；\n"
+                + "·应用回后台定时冻结/暂停:退到后台按设定秒数冻结，跟随当前模式；显示图标模式为暂停，开启隐藏应用模式则隐藏；划掉后台立即暂停；\n"
                 + "·静默打开置灰图标:可以直接打开保桌面图标下置灰的应用；\n"
                 + "·消除启动白底:HyperOS4 专属，修复透底冷启动白闪，优化半屏动画。";
         showHintCard(text, "lsp", titleView, "专属LSPosed");
@@ -4911,9 +4947,9 @@ public class FreezeListActivity extends BaseActivity {
         card.setPadding(padH, Ui.dp(this, 16), padH, Ui.dp(this, 6));
 
         TextView body = new TextView(this);
-        body.setText(boldHintTitle("「全局美化同步」\n"
-                + "·首次开启以当前列表数据同步。\n"
-                + "·同步项:自定义壁纸、列表图标、界面透明度、底部冻结按钮、隐藏标签文字、显示应用名称。"));
+        body.setText(styledHintBody("「全局美化同步」\n"
+                + "·首次开启：以当前列表数据同步。\n"
+                + "·同步项：自定义壁纸、列表图标、界面透明度、底部冻结按钮、隐藏标签文字、显示应用名称。"));
         body.setTextSize(12);
         body.setTextColor(getColor(R.color.text_secondary));
         body.setLineSpacing(Ui.dp(this, 2), 1f);
@@ -4969,93 +5005,6 @@ public class FreezeListActivity extends BaseActivity {
         });
     }
 
-    /** 「后台延时冻结」开启前的说明卡片：与全局美化同步同一套交互（不再提醒 / 确认 / 返回）。 */
-    private void showBgFreezeHint(Runnable onConfirm, Runnable onCancel) {
-        showBgFreezeHint(true, onConfirm, onCancel);
-    }
-
-    /** 取消勾选时的提醒卡片：交互同上。 */
-    private void showBgFreezeOffHint(Runnable onConfirm, Runnable onCancel) {
-        showBgFreezeHint(false, onConfirm, onCancel);
-    }
-
-    private void showBgFreezeHint(boolean on, Runnable onConfirm, Runnable onCancel) {
-        int padH = Ui.dp(this, 18);
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(padH, Ui.dp(this, 16), padH, Ui.dp(this, 6));
-
-        TextView body = new TextView(this);
-        if (on) {
-            body.setText(boldHintTitle("「后台延时冻结」\n"
-                    + "·应用退到后台后，按设定秒数暂停名单内应用；计时中回到前台即取消。\n"
-                    + "·冻结用暂停：桌面图标保留，点开自动解冻，不弹「应用已暂停」。\n"
-                    + "·以下情况到点不冻：正在放音频（音乐、视频、播客）、有前台服务（下载、导航、录音）、"
-                    + "界面仍显示且不在全屏（分屏、悬浮小窗、画中画）。\n"
-                    + "·上面这些没冻的应用，只要在最近任务里划掉，立即暂停（不开划卡冻结也一样）。\n"
-                    + "·「退到后台后延时」选「立即冻结」（0 秒）时，即为墓碑机制：一离开前台就暂停。\n"
-                    + "·已知：抽屉模式下列表应用的图标可能不置灰、仍是全彩，但实际已暂停；"
-                    + "放到经典桌面上会正常置灰。\n"
-                    + "·与划卡、锁屏冻结共用名单与白名单，可按标签再筛选。"));
-        } else {
-            body.setText(boldHintTitle("「取消后台延时冻结」\n"
-                    + "·取消后不再在退到后台时暂停应用。\n"
-                    + "·已暂停的应用会恢复成默认冻结：走停用，桌面图标消失。"));
-        }
-        body.setTextSize(12);
-        body.setTextColor(getColor(R.color.text_secondary));
-        body.setLineSpacing(Ui.dp(this, 2), 1f);
-        card.addView(body, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        btnRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView never = hintButton("不再提醒", false);
-        TextView confirm = hintButton("确认", true);
-        TextView cancel = hintButton("返回", false);
-        btnRow.addView(never, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        btnRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-        btnRow.addView(confirm, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        btnRow.addView(cancel, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(btnRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        final AlertDialog d = new AlertDialog.Builder(this)
-                .setView(card)
-                .create();
-        d.show();
-        Ui.roundAlertDialog(d);
-        applySettingsAlignment(d);
-        final boolean[] handled = {false};
-        d.setOnDismissListener(x -> {
-            if (!handled[0]) {
-                handled[0] = true;
-                onCancel.run();
-            }
-        });
-        never.setOnClickListener(v -> {
-            handled[0] = true;
-            prefs().edit().putBoolean(KEY_HINT_SUFFIX_HIDDEN
-                    + (on ? "bg_freeze" : "bg_freeze_off"), true).apply();
-            onConfirm.run();
-            d.dismiss();
-        });
-        confirm.setOnClickListener(v -> {
-            handled[0] = true;
-            onConfirm.run();
-            d.dismiss();
-        });
-        cancel.setOnClickListener(v -> {
-            handled[0] = true;
-            onCancel.run();
-            d.dismiss();
-        });
-    }
-
     /** 「隐藏应用模式」说明卡片：与全局美化同步完全同一套交互（不再提醒 / 确认 / 返回）。 */
     private void showHideModeHint(Runnable onConfirm, Runnable onCancel) {
         showModeHint(true, onConfirm, onCancel);
@@ -5074,12 +5023,13 @@ public class FreezeListActivity extends BaseActivity {
 
         TextView body = new TextView(this);
         body.setText(on
-                ? boldHintTitle("「隐藏应用模式」\n"
-                + "·开启后只是在原列表里新增「隐藏 / 取消隐藏」，不影响其他方式；\n"
-                + "·隐藏与冻结相互独立：冻结的保持冻结、暂停的保持暂停、隐藏的保持隐藏；\n"
+                ? styledHintBody("「隐藏应用模式」\n"
+                + "·开启后在列表图标长按新增「隐藏 / 取消隐藏」；\n"
+                + "·隐藏后的应用点击冻结按钮都转成隐藏操作；\n"
+                + "·一键解冻时不对隐藏应用取消隐藏；\n"
                 + "·隐藏应用仍保留在列表里并在图标右下角显示 ×，\n"
-                + "  列表可继续打开隐藏应用，任意冻结方式跟随隐藏。")
-                : boldHintTitle("「取消隐藏应用模式」\n"
+                + "·列表可继续打开隐藏应用，")
+                : styledHintBody("「取消隐藏应用模式」\n"
                 + "·取消隐藏后，已隐藏的应用将保留列表并解冻；"));
         body.setTextSize(12);
         body.setTextColor(getColor(R.color.text_secondary));
@@ -5141,6 +5091,8 @@ public class FreezeListActivity extends BaseActivity {
     private void setHideMode(boolean on) {
         hideMode = on;
         HideSupport.setModeOn(this, on);
+        // 隐藏应用模式开关会改变专属 LSPosed 开关名（追加/去掉「（隐藏）」）
+        refreshChannelNames();
         // 划卡/锁屏冻结同步切换语义
         SwipeFreeze.syncAsync(this);
         if (!on) {
@@ -5317,6 +5269,8 @@ public class FreezeListActivity extends BaseActivity {
     private void applyKeepLauncherIcon(boolean on) {
         keepLauncherIcon = on;
         prefs().edit().putBoolean(KEY_KEEP_LAUNCHER_ICON, on).apply();
+        // 显示图标模式下专属通道实际走 suspend：开关名称同步改成「暂停」
+        refreshChannelNames();
         // 冻结方式变了要立刻下发：LSPosed 配置 + Shizuku/守护的 suspend 字段
         SwipeFreeze.syncAsync(this);
         ShizukuLite.syncAsync(this);
@@ -5333,13 +5287,47 @@ public class FreezeListActivity extends BaseActivity {
         }
     }
 
+    /**
+     * 专属通道的操作名：显示图标模式下冻结实际走 suspend，
+     * 开关名称跟着改成「暂停」，切回隐藏图标再改回「冻结」。
+     */
+    private String channelActionName(String base) {
+        return base + (keepLauncherIcon ? "暂停" : "冻结");
+    }
+
+    /** 专属 LSPosed 的开关名：开启隐藏应用模式后追加「（已隐藏的隐藏）」。 */
+    private String lspChannelName(String base) {
+        return channelActionName(base) + (hideMode ? "（已隐藏的隐藏）" : "");
+    }
+
+    /** 「桌面图标模式」切换后刷新专属 LSPosed / Shizuku 里各开关的名称。 */
+    private void refreshChannelNames() {
+        if (lspSwipeNameBox != null) {
+            lspSwipeNameBox.setText(lspChannelName("划卡"));
+        }
+        if (lspLockNameBox != null) {
+            lspLockNameBox.setText(lspChannelName("锁屏"));
+        }
+        if (lspBgNameBox != null) {
+            lspBgNameBox.setText(lspChannelName("应用回后台定时"));
+        }
+        if (szSwipeNameBox != null) {
+            szSwipeNameBox.setText(channelActionName("划卡"));
+        }
+        if (szLockNameBox != null) {
+            szLockNameBox.setText(channelActionName("锁屏"));
+        }
+        if (szBgNameBox != null) {
+            szBgNameBox.setText(channelActionName("应用回后台定时"));
+        }
+    }
+
     /** 手势调节标题点开的说明卡片。 */
     private void showGestureHintDialog(TextView titleView) {
         showHintCard("「手势说明」\n"
-                + "·左右滑:切换标签；\n"
-                + "·上滑全屏 / 下滑半屏；\n"
-                + "·触发距离:dp越大:触发距离越长；\n"
-                + "·靠内触发:dp越大:可滑动区域越宽。",
+                + "·长按列表空白处：左右滑切换标签，上滑全屏，下滑半屏；\n"
+                + "·触发距离：dp越大，触发距离越长；\n"
+                + "·靠内触发：dp越大，可滑动区域越宽。",
                 "gesture", titleView, "手势调节");
     }
 
@@ -8096,9 +8084,8 @@ public class FreezeListActivity extends BaseActivity {
                 it.suspended = false;
                 rebindCells();
                 // 隐藏/取消隐藏不再弹成功提示（列表角标已能看出状态）
-                if (panelDismissAfterFreeze) {
-                    dismissAfterReload = true;
-                }
+                // 隐藏后列表保留该应用并显示标识，不跟随「一键冻结后收起列表」关面板，
+                // 否则整页瞬间消失回桌面，看起来像闪退
                 // 隐藏账本变了要重写 hook 配置，划卡/锁屏才会按「隐藏」处理而不是冻结
                 SwipeFreeze.syncAsync(this);
                 reload();
@@ -9659,13 +9646,14 @@ public class FreezeListActivity extends BaseActivity {
         row.setGravity(Gravity.CENTER_VERTICAL);
 
         final CheckBox enableBox = new CheckBox(this);
-        enableBox.setText("划卡冻结");
+        enableBox.setText(lspChannelName("划卡"));
         enableBox.setTextSize(11);
         enableBox.setTextColor(getColor(R.color.text_secondary));
         enableBox.setMinimumHeight(Ui.dp(this, 32));
         enableBox.setChecked(SwipeFreeze.enabled(this));
         // 先置灰，root 检测完成后再决定是否可用
         enableBox.setEnabled(false);
+        lspSwipeNameBox = enableBox;
 
         row.addView(enableBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -9692,7 +9680,7 @@ public class FreezeListActivity extends BaseActivity {
         content.setMinimumHeight(Ui.dp(this, 40));
 
         TextView label = new TextView(this);
-        label.setText("按标签冻结");
+        label.setText("按标签执行");
         label.setTextSize(11);
         label.setTextColor(getColor(R.color.text_primary));
         content.addView(label);
@@ -9809,13 +9797,14 @@ public class FreezeListActivity extends BaseActivity {
 
     private void addLockFreezeSection(LinearLayout box) {
         final CheckBox enableBox = new CheckBox(this);
-        enableBox.setText("锁屏冻结");
+        enableBox.setText(lspChannelName("锁屏"));
         enableBox.setTextSize(11);
         enableBox.setTextColor(getColor(R.color.text_secondary));
         enableBox.setMinimumHeight(Ui.dp(this, 32));
         enableBox.setChecked(SwipeFreeze.lockEnabled(this));
         // 先置灰，root 检测完成后再决定是否可用
         enableBox.setEnabled(false);
+        lspLockNameBox = enableBox;
 
         final LinearLayout child = new LinearLayout(this);
         child.setOrientation(LinearLayout.VERTICAL);
@@ -9843,7 +9832,7 @@ public class FreezeListActivity extends BaseActivity {
         tagContent.setMinimumHeight(Ui.dp(this, 40));
 
         TextView tagLabel = new TextView(this);
-        tagLabel.setText("按标签冻结");
+        tagLabel.setText("按标签执行");
         tagLabel.setTextSize(11);
         tagLabel.setTextColor(getColor(R.color.text_primary));
         tagContent.addView(tagLabel);
@@ -9941,18 +9930,19 @@ public class FreezeListActivity extends BaseActivity {
     }
 
     /**
-     * 后台延时冻结（测试版）：应用退到后台后按设定秒数暂停名单内应用。
+     * 应用回后台定时冻结（测试版）：应用退到后台后按设定秒数暂停名单内应用。
      * 机制是 system_server 里的 TaskStackListener，不常驻应用进程。
      * 效果不好可直接关掉这个开关，不影响其他冻结通道。
      */
     private void addBgFreezeSection(LinearLayout box) {
         final CheckBox enableBox = new CheckBox(this);
-        enableBox.setText("后台延时冻结（测试）");
+        enableBox.setText(lspChannelName("应用回后台定时"));
         enableBox.setTextSize(11);
         enableBox.setTextColor(getColor(R.color.text_secondary));
         enableBox.setMinimumHeight(Ui.dp(this, 32));
         enableBox.setChecked(SwipeFreeze.bgFreezeEnabled(this));
         enableBox.setEnabled(false);
+        lspBgNameBox = enableBox;
 
         final LinearLayout child = new LinearLayout(this);
         child.setOrientation(LinearLayout.VERTICAL);
@@ -9972,7 +9962,7 @@ public class FreezeListActivity extends BaseActivity {
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView label = new TextView(this);
-        label.setText("退到后台后延时");
+        label.setText("回后台延时");
         label.setTextSize(11);
         label.setTextColor(getColor(R.color.text_primary));
         titleRow.addView(label);
@@ -10012,45 +10002,8 @@ public class FreezeListActivity extends BaseActivity {
         tagRow.setPadding(delayBar.getPaddingLeft(), 0, 0, 0);
         child.setVisibility(enableBox.isChecked() ? View.VISIBLE : View.GONE);
 
-        final boolean[] bgOnNow = {SwipeFreeze.bgFreezeEnabled(this)};
-        final android.widget.CompoundButton.OnCheckedChangeListener[] bgListener =
-                new android.widget.CompoundButton.OnCheckedChangeListener[1];
-        bgListener[0] = (btn, on) -> {
-            if (on == bgOnNow[0]) {
-                return;
-            }
-            if (on && !hintSuffixHidden("bg_freeze")) {
-                // 与「全局美化同步」同一套：先弹说明，确认才真正打开，返回就把勾去掉
-                showBgFreezeHint(
-                        () -> {
-                            bgOnNow[0] = true;
-                            applyBgFreeze(true, child);
-                        },
-                        () -> {
-                            btn.setOnCheckedChangeListener(null);
-                            btn.setChecked(false);
-                            btn.setOnCheckedChangeListener(bgListener[0]);
-                        });
-                return;
-            }
-            if (!on && !hintSuffixHidden("bg_freeze_off")) {
-                // 取消同样先说明：确认后才关，返回则保持勾选
-                showBgFreezeOffHint(
-                        () -> {
-                            bgOnNow[0] = false;
-                            applyBgFreeze(false, child);
-                        },
-                        () -> {
-                            btn.setOnCheckedChangeListener(null);
-                            btn.setChecked(true);
-                            btn.setOnCheckedChangeListener(bgListener[0]);
-                        });
-                return;
-            }
-            bgOnNow[0] = on;
-            applyBgFreeze(on, child);
-        };
-        enableBox.setOnCheckedChangeListener(bgListener[0]);
+        // 应用回后台定时冻结：勾选 / 取消都不再弹提示，直接生效
+        enableBox.setOnCheckedChangeListener((btn, on) -> applyBgFreeze(on, child));
 
         box.addView(enableBox);
         box.addView(child);
@@ -10066,16 +10019,9 @@ public class FreezeListActivity extends BaseActivity {
         });
     }
 
-    /** 后台延时冻结开关落地：写偏好、同步配置，并联动「静默打开置灰图标」。 */
+    /** 应用回后台定时冻结开关落地：写偏好并同步配置；跟随当前模式（暂停/冻结/隐藏），不联动其他开关。 */
     private void applyBgFreeze(boolean on, View child) {
         SwipeFreeze.setBgFreezeEnabled(this, on);
-        // 后台冻结一律用暂停，点图标必须能静默解冻，否则会弹「应用已暂停」
-        if (on && !SwipeFreeze.silentOpenEnabled(this)) {
-            SwipeFreeze.setSilentOpenEnabled(this, true);
-            if (silentOpenChildBox != null) {
-                silentOpenChildBox.setChecked(true);
-            }
-        }
         SwipeFreeze.syncAsync(this);
         child.setVisibility(on ? View.VISIBLE : View.GONE);
     }
@@ -10094,11 +10040,12 @@ public class FreezeListActivity extends BaseActivity {
 
         // 划卡冻结
         final CheckBox swipeBox = new CheckBox(this);
-        swipeBox.setText("划卡冻结");
+        swipeBox.setText(channelActionName("划卡"));
         swipeBox.setTextSize(11);
         swipeBox.setTextColor(getColor(R.color.text_secondary));
         swipeBox.setMinimumHeight(Ui.dp(this, 32));
         swipeBox.setChecked(ShizukuLite.enabled(this));
+        szSwipeNameBox = swipeBox;
 
         final LinearLayout swipeChild = new LinearLayout(this);
         swipeChild.setOrientation(LinearLayout.VERTICAL);
@@ -10114,11 +10061,12 @@ public class FreezeListActivity extends BaseActivity {
 
         // 锁屏冻结
         final CheckBox lockBox = new CheckBox(this);
-        lockBox.setText("锁屏冻结");
+        lockBox.setText(channelActionName("锁屏"));
         lockBox.setTextSize(11);
         lockBox.setTextColor(getColor(R.color.text_secondary));
         lockBox.setMinimumHeight(Ui.dp(this, 32));
         lockBox.setChecked(ShizukuLite.lockEnabled(this));
+        szLockNameBox = lockBox;
 
         final LinearLayout lockChild = new LinearLayout(this);
         lockChild.setOrientation(LinearLayout.VERTICAL);
@@ -10188,12 +10136,84 @@ public class FreezeListActivity extends BaseActivity {
             status.postDelayed(() -> refreshShizukuStatus(status), 600);
         });
 
+        // 应用回后台定时冻结：同样跑在 Shizuku 常驻服务里，凚退出或被冻结也继续执行
+        final CheckBox bgBox = new CheckBox(this);
+        bgBox.setText(channelActionName("应用回后台定时"));
+        bgBox.setTextSize(11);
+        bgBox.setTextColor(getColor(R.color.text_secondary));
+        bgBox.setMinimumHeight(Ui.dp(this, 32));
+        bgBox.setChecked(ShizukuLite.bgEnabled(this));
+        szBgNameBox = bgBox;
+
+        final LinearLayout bgChild = new LinearLayout(this);
+        bgChild.setOrientation(LinearLayout.VERTICAL);
+        bgChild.setPadding(0, 0, 0, Ui.dp(this, 4));
+        final TextView bgSummary = new TextView(this);
+        bgSummary.setTextSize(11);
+        bgSummary.setTextColor(getColor(R.color.text_secondary));
+        bgSummary.setSingleLine(true);
+        bgSummary.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        bgSummary.setText(bgTagSummaryText());
+        LinearLayout bgTagRow = tagRowView(bgSummary, TAG_MODE_BG);
+        bgChild.addView(bgTagRow);
+
+        LinearLayout bgDelayRow = new LinearLayout(this);
+        bgDelayRow.setOrientation(LinearLayout.HORIZONTAL);
+        bgDelayRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView bgDelayLabel = new TextView(this);
+        bgDelayLabel.setText("退到后台后延时");
+        bgDelayLabel.setTextSize(11);
+        bgDelayLabel.setTextColor(getColor(R.color.text_primary));
+        bgDelayRow.addView(bgDelayLabel);
+        final TextView bgDelayValue = new TextView(this);
+        bgDelayValue.setTextSize(11);
+        bgDelayValue.setTextColor(getColor(R.color.text_secondary));
+        bgDelayValue.setGravity(Gravity.END);
+        bgDelayRow.addView(bgDelayValue, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final SeekBar bgDelayBar = new SeekBar(this);
+        bgDelayBar.setMax(SwipeFreeze.LOCK_DELAY_MAX);
+        bgDelayBar.setProgress(ShizukuLite.bgDelaySeconds(this));
+        bgDelayValue.setText(lockDelayLabel(bgDelayBar.getProgress()));
+        bgDelayBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                bgDelayValue.setText(lockDelayLabel(p));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar sb) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) {
+                ShizukuLite.setBgDelaySeconds(FreezeListActivity.this, sb.getProgress());
+                ShizukuLite.syncAsync(FreezeListActivity.this);
+            }
+        });
+        bgChild.addView(bgDelayRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bgChild.addView(bgDelayBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bgTagRow.setPadding(bgDelayBar.getPaddingLeft(), 0, 0, 0);
+        bgChild.setVisibility(bgBox.isChecked() ? View.VISIBLE : View.GONE);
+
+        bgBox.setOnCheckedChangeListener((b, on) -> {
+            ShizukuLite.setBgEnabled(this, on);
+            bgChild.setVisibility(on ? View.VISIBLE : View.GONE);
+            ShizukuLite.syncAsync(this);
+            status.postDelayed(() -> refreshShizukuStatus(status), 600);
+        });
+
         box.addView(swipeBox);
         box.addView(swipeChild);
         box.addView(lockBox);
         box.addView(lockChild);
+        box.addView(bgBox);
+        box.addView(bgChild);
 
-        final View[] controls = {swipeBox, swipeChild, lockBox, lockChild};
+        final View[] controls = {swipeBox, swipeChild, lockBox, lockChild, bgBox, bgChild};
         if (!ShizukuGate.available(this)) {
             setShizukuZoneEnabled(controls, false);
             status.setText("Shizuku 未运行，服务暂不可用");
@@ -10233,7 +10253,7 @@ public class FreezeListActivity extends BaseActivity {
         content.setOrientation(LinearLayout.HORIZONTAL);
         content.setGravity(Gravity.CENTER_VERTICAL);
         TextView label = new TextView(this);
-        label.setText("按标签冻结");
+        label.setText("按标签执行");
         label.setTextSize(11);
         label.setTextColor(getColor(R.color.text_primary));
         content.addView(label);
@@ -10291,19 +10311,23 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 「专属shizuku」标题旁的说明卡片。 */
     private void showShizukuZoneHint(TextView titleView) {
+        // 隐藏应用模式只在 root / root 版 Shizuku / Dhizuku 下才有，普通 Shizuku 不提隐藏
+        boolean hideable = HideSupport.available(this);
+        String hidePart = hideable ? "，开启隐藏应用模式则隐藏" : "";
         String text = "「专属Shizuku」\n"
                 + "· 用 Shizuku 在 shell 进程里常驻（UserService；起不来时自动改用 app_process 守护），"
                 + "不需要 root，也不依赖 LSPosed；\n"
-                + "· 划卡冻结：从最近任务划掉应用后冻结，按勾选的标签生效；\n"
-                + "· 锁屏冻结：息屏后按设定延时冻结，同样按勾选的标签生效；\n"
+                + "· 划卡冻结/暂停：从最近任务划掉应用后冻结，显示图标模式为暂停" + hidePart + "，按勾选的标签生效；\n"
+                + "· 锁屏冻结/暂停：息屏后按设定延时冻结，显示图标模式为暂停" + hidePart + "，同样按勾选的标签生效；\n"
+                + "· 应用回后台定时冻结/暂停：退到后台按设定秒数冻结，显示图标模式为暂停" + hidePart + "，按勾选的标签生效；\n"
                 + "· 凚被冻结或退出都不影响服务，只有改设置时才需要打开凚。";
         showHintCard(text, "sz", titleView, "专属Shizuku");
     }
 
-    /** 锁屏延时文案：0 秒=立即冻结，60 秒=1分钟，70 秒=1分10秒，其余按秒。 */
+    /** 锁屏延时文案：0 秒=立即，60 秒=1分钟，70 秒=1分10秒，其余按秒。 */
     private static String lockDelayLabel(int seconds) {
         if (seconds <= 0) {
-            return "立即冻结";
+            return "立即";
         }
         if (seconds < 60) {
             return seconds + "秒";
@@ -10323,7 +10347,7 @@ public class FreezeListActivity extends BaseActivity {
         return tagSummaryText(SwipeFreeze.lockSelectedTags(this));
     }
 
-    /** 后台延时冻结的标签勾选摘要。 */
+    /** 应用回后台定时冻结的标签勾选摘要。 */
     private String bgTagSummaryText() {
         return tagSummaryText(SwipeFreeze.bgSelectedTags(this));
     }
@@ -10360,19 +10384,22 @@ public class FreezeListActivity extends BaseActivity {
         int padH = Ui.dp(this, 16);
         root.setPadding(padH, Ui.dp(this, 6), padH, Ui.dp(this, 2));
 
-        // 标题与「白名单列表」同一套：内容内左对齐，16sp 加粗，不再用系统标题的内缩
-        String headingText = mode == TAG_MODE_LOCK ? "锁屏冻结标签"
-                : mode == TAG_MODE_BG ? "后台延时冻结标签" : "按标签冻结";
+        // 标题与「白名单列表」同一套：内容内左对齐，16sp 加粗，不再用系统标题的内缩。
+        // 名称跟随桌面图标模式：显示图标时是「暂停」，隐藏图标时是「冻结」
+        String action = keepLauncherIcon ? "暂停" : "冻结";
+        String headingText = mode == TAG_MODE_LOCK ? channelActionName("锁屏") + "标签"
+                : mode == TAG_MODE_BG ? channelActionName("应用回后台定时") + "标签"
+                : channelActionName("划卡") + "标签";
         TextView heading = Ui.text(this, headingText, 16, Ui.TEXT_PRIMARY, true);
         root.addView(heading, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView hint = new TextView(this);
         hint.setText(mode == TAG_MODE_LOCK
-                ? "锁屏冻结时，应用的标签与勾选项有交集才冻结；一个都不勾则不冻结。"
+                ? "锁屏" + action + "时，应用的标签与勾选项有交集才" + action + "；一个都不勾则不" + action + "。"
                 : mode == TAG_MODE_BG
-                ? "应用退到后台时，标签与勾选项有交集才冻结；一个都不勾则不冻结。"
-                : "应用的标签与勾选项有交集才冻结；一个都不勾则不冻结。");
+                ? "应用退到后台时，标签与勾选项有交集才" + action + "；一个都不勾则不" + action + "。"
+                : "应用的标签与勾选项有交集才" + action + "；一个都不勾则不" + action + "。");
         hint.setTextSize(10);
         hint.setTextColor(getColor(R.color.text_secondary));
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
@@ -10417,6 +10444,8 @@ public class FreezeListActivity extends BaseActivity {
                     SwipeFreeze.setSelectedTags(this, checkedIds);
                 }
                 SwipeFreeze.syncAsync(this);
+                // 标签勾选同时影响专属 Shizuku（划卡/锁屏/后台定时共用这份标签）
+                ShizukuLite.syncAsync(this);
             });
             tagList.addView(tagBox);
         }
@@ -16515,8 +16544,9 @@ public class FreezeListActivity extends BaseActivity {
                 + "· 冻结图标样式：全彩、全灰，左灰右彩等八种半灰半彩；\n"
                 + "· 主题图标样式：可选系统默认图标或当前主题图标，切换后自动刷新列表图标；\n"
                 + "· 保留桌面图标（转暂停）：冻结转为暂停模式，桌面图标保留并置灰，点击图标可继续打开；\n"
-                + "· 划卡冻结：lsposed、shizuku 专属，最近任务卡片划掉即冻结，开启隐藏的则是隐藏；\n"
-                + "· 锁屏冻结：lsposed、shizuku 专属，锁屏后按设定的时间冻结，开启隐藏的则是隐藏；\n"
+                + "· 划卡冻结/暂停/隐藏：lsposed、shizuku 专属、隐藏是 Shizuku（root）专属，跟随当前状态自动识别；\n"
+                + "· 锁屏冻结/暂停/隐藏：lsposed、shizuku 专属、隐藏是 Shizuku（root）专属，跟随当前状态自动识别；\n"
+                + "· 应用回后台定时冻结/暂停/隐藏：lsposed、shizuku 专属，隐藏是 Shizuku（root）专属，跟随当前状态自动识别；\n"
                 + "· 静默打开置灰图标：lsposed 专属，保留桌面图标转暂停模式后，点击桌面置灰图标可以静默打开，置灰应用回后台不会暂停；\n"
                 + "· 消除启动白底：lsposed、hyperOS4 专属，打开后，全屏透明度调节后，冷启动白底消失，并可以优化半屏打开动画；\n"
                 + "· 隐藏应用模式：root、dhizuku、shizuku 的 root 专属，开启相关功能后，可对应用进行隐藏，隐藏后任何手机等于没安装，但可以在列表打开或取消隐藏；\n"

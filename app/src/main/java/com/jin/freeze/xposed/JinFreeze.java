@@ -113,8 +113,8 @@ final class JinFreeze {
     }
 
     /**
-     * 后台延时冻结（测试）：不管列表是否开启「保留桌面图标」，一律走暂停，
-     * 避免应用退到后台后图标被摘掉；暂停后再补一刀 force-stop 结束进程。
+     * 强制转暂停：不管列表是否开启「保留桌面图标」，一律走暂停，避免图标被摘掉。
+     * 用于「划掉后台立即暂停」，暂停后补一刀 force-stop。
      */
     static void freezeSuspended(String pkg, String reason, int userId) {
         if (pkg == null || pkg.isEmpty()) {
@@ -351,7 +351,11 @@ final class JinFreeze {
             if (isHiddenNow(pkg, userId)) {
                 setHidden(pkg, userId, false);
             }
-            boolean enabled = setState(pkg, userId, PackageManager.COMPONENT_ENABLED_STATE_ENABLED);
+            // 只有被停用（disable-user）的应用才需要重新启用；suspended 应用本身就是 enabled，
+            // setApplicationEnabledSetting 会触发系统 kill 进程，导致 resume 闪退/重载，故跳过。
+            if (!isEnabledNow(pkg, userId)) {
+                setState(pkg, userId, PackageManager.COMPONENT_ENABLED_STATE_ENABLED);
+            }
             // 保留桌面图标（suspend 冻结）时还要把挂起状态解除，否则启动仍会被系统拦下。
             // 优先走 system_server 内部的 PackageManagerInternal（不受 suspender 包名限制），
             // 拿不到再按可能的暂停方逐个走 binder（JinLite=shell、Shizuku=com.android.shell、CLI=root）。
@@ -360,11 +364,16 @@ final class JinFreeze {
                     setSuspended(pkg, userId, false, caller);
                 }
             }
-            return enabled;
+            return true;
         } catch (Throwable t) {
             android.util.Log.w("JinSwipeFreeze", "DoL 解冻失败 " + pkg + ": " + t);
             return false;
         }
+    }
+
+    /** 异步版 unfreezeNow：ActivityStarter 主线程只清标记，真正解暂停放后台线程执行。 */
+    static void unfreezeNowAsync(String pkg, int userId) {
+        EXECUTOR.execute(() -> unfreezeNow(pkg, userId));
     }
 
     /** DoL 等待启用完成用：直读 IPackageManager 的组件启用状态。 */
@@ -460,19 +469,24 @@ final class JinFreeze {
 
     /** 解除/设置 suspend 冻结；签名随版本变化，按参数类型填充，失败只记日志。 */
     private static boolean setSuspended(String pkg, int userId, boolean suspended, String caller) {
+        return setSuspended(pkg, userId, suspended, caller, true);
+    }
+
+    private static boolean setSuspended(String pkg, int userId, boolean suspended, String caller,
+                                        boolean withDialog) {
         Object manager = packageManager();
         if (manager == null) {
             return false;
         }
         // 优先带 SuspendDialogInfo 的 AsUser 版本；没有才退回旧的 setPackagesSuspended
-        if (invokeSetSuspended(manager, "setPackagesSuspendedAsUser", pkg, userId, suspended, caller)) {
+        if (invokeSetSuspended(manager, "setPackagesSuspendedAsUser", pkg, userId, suspended, caller, withDialog)) {
             return true;
         }
-        return invokeSetSuspended(manager, "setPackagesSuspended", pkg, userId, suspended, caller);
+        return invokeSetSuspended(manager, "setPackagesSuspended", pkg, userId, suspended, caller, withDialog);
     }
 
     private static boolean invokeSetSuspended(Object manager, String methodName, String pkg,
-                                              int userId, boolean suspended, String caller) {
+                                              int userId, boolean suspended, String caller, boolean withDialog) {
         for (Method candidate : manager.getClass().getMethods()) {
             if (!methodName.equals(candidate.getName())) {
                 continue;
@@ -501,7 +515,7 @@ final class JinFreeze {
                     args[i] = caller;
                 } else if (SUSPEND_DIALOG_INFO.equals(type.getName())) {
                     // 暂停时要带弹窗信息，系统弹窗才有左下角「打开应用」
-                    args[i] = suspended ? buildDialogInfo() : null;
+                    args[i] = (suspended && withDialog) ? buildDialogInfo() : null;
                 } else {
                     args[i] = null;
                 }

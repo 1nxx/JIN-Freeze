@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 
+import java.io.File;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.HashSet;
@@ -52,16 +53,29 @@ public class JinLiteService extends IJinLite.Stub {
     /** taskId → 包名：onTaskCreated/onTaskMovedToFront 时补全，onTaskRemoved 时查表。 */
     private final Map<Integer, String> taskPkgs =
             Collections.synchronizedMap(new LinkedHashMap<>());
+    /** taskId → 用户号：双开/分身靠它还原实例键，焦点回调没有包名信息时用。 */
+    private final Map<Integer, Integer> taskUsers =
+            Collections.synchronizedMap(new LinkedHashMap<>());
 
     private volatile Set<String> swipePkgs = Collections.emptySet();
     private volatile Set<String> lockPkgs = Collections.emptySet();
+    private volatile Set<String> bgPkgs = Collections.emptySet();
     private volatile Set<String> whitelist = Collections.emptySet();
     private volatile boolean swipeEnabled;
     private volatile boolean lockEnabled;
+    private volatile boolean bgEnabled;
     private volatile int lockDelaySeconds;
+    private volatile int bgDelaySeconds;
     private volatile boolean useSuspend;
     /** 用户标记为隐藏的实例键：划卡/锁屏不冻结它们（隐藏与冻结相互独立）。 */
     private volatile Set<String> hiddenPkgs = Collections.emptySet();
+
+    /** 退到后台的实例键 → 待执行的定时冻结（同一实例只排一个）。 */
+    private final Map<String, Runnable> pendingBg =
+            Collections.synchronizedMap(new LinkedHashMap<>());
+    private static final int MAX_PENDING_BG = 64;
+    /** 当前前台实例键：到点前若又回到前台就跳过。 */
+    private volatile String bgForegroundKey = "";
 
     private volatile String screenStatus = "未注册";
     private volatile String listenerStatus = "未注册";
@@ -93,41 +107,118 @@ public class JinLiteService extends IJinLite.Stub {
 
     public JinLiteService(Context context) {
         this.context = context != null ? context : currentApplication();
+        killSiblingServices();
         initScreenPoll();
         initTaskListener();
+    }
+
+    /**
+     * 同一个 APK 每次重新 bind 都可能新起一个 :lite 进程，旧进程会带着旧配置继续跑：
+     * 新实例起来时把同 uid、同进程名（:lite）的旧实例清掉，只保留自己。
+     * app_process 守护（jin_lite / jin_bgtest）不在清理范围内。
+     */
+    private static void killSiblingServices() {
+        try {
+            // 只有 UserService 进程（:lite）负责清理；app_process 守护不参与，避免把 App 正在用的服务杀掉
+            if (!isLiteServiceProcess()) {
+                return;
+            }
+            int self = android.os.Process.myPid();
+            File[] procs = new File("/proc").listFiles();
+            if (procs == null) {
+                return;
+            }
+            for (File dir : procs) {
+                String name = dir.getName();
+                if (name.isEmpty() || !Character.isDigit(name.charAt(0))) {
+                    continue;
+                }
+                int pid;
+                try {
+                    pid = Integer.parseInt(name);
+                } catch (NumberFormatException ignored) {
+                    continue;
+                }
+                if (pid == self) {
+                    continue;
+                }
+                String cmdline = readCmdline(dir);
+                if (cmdline != null && cmdline.contains("com.jin.freeze:lite")) {
+                    android.util.Log.i("JinLite", "清理旧服务实例 pid=" + pid);
+                    android.os.Process.sendSignal(pid, android.os.Process.SIGNAL_KILL);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 当前进程是不是 Shizuku UserService（进程名带 :lite）；app_process 守护不算。 */
+    private static boolean isLiteServiceProcess() {
+        String own = readCmdline(new File("/proc/self"));
+        return own != null && own.contains(":lite");
+    }
+
+    private static String readCmdline(File procDir) {        try {
+            File file = new File(procDir, "cmdline");
+            if (!file.exists()) {
+                return null;
+            }
+            byte[] data = new byte[256];
+            java.io.FileInputStream in = new java.io.FileInputStream(file);
+            int n = in.read(data);
+            in.close();
+            if (n <= 0) {
+                return null;
+            }
+            return new String(data, 0, n, "UTF-8").trim();
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     // ---------------- AIDL ----------------
 
     @Override
-    public void syncConfig(String[] swipePkgs, String[] lockPkgs, String[] whitelist,
-                           String[] hiddenPkgs,
-                           boolean swipeEnabled, boolean lockEnabled, int lockDelaySeconds,
-                           boolean useSuspend) {
+    public void syncConfig(String[] swipePkgs, String[] lockPkgs, String[] bgPkgs,
+                           String[] whitelist, String[] hiddenPkgs,
+                           boolean swipeEnabled, boolean lockEnabled, boolean bgEnabled,
+                           int lockDelaySeconds, int bgDelaySeconds, boolean useSuspend) {
         this.swipePkgs = toSet(swipePkgs);
         this.lockPkgs = toSet(lockPkgs);
+        this.bgPkgs = toSet(bgPkgs);
         this.whitelist = toSet(whitelist);
         this.hiddenPkgs = toSet(hiddenPkgs);
         this.swipeEnabled = swipeEnabled;
         this.lockEnabled = lockEnabled;
+        this.bgEnabled = bgEnabled;
         this.lockDelaySeconds = Math.max(0, Math.min(300, lockDelaySeconds));
+        this.bgDelaySeconds = Math.max(0, Math.min(300, bgDelaySeconds));
         this.useSuspend = useSuspend;
         if (!lockEnabled && pendingLockFreeze != null) {
             handler.removeCallbacks(pendingLockFreeze);
             pendingLockFreeze = null;
         }
+        if (!bgEnabled) {
+            cancelAllPendingBg();
+        }
         lastEvent = "config:swipe=" + this.swipePkgs.size() + ",lock=" + this.lockPkgs.size()
-                + ",delay=" + this.lockDelaySeconds + ",suspend=" + this.useSuspend;
+                + ",bg=" + this.bgPkgs.size()
+                + ",delay=" + this.lockDelaySeconds + ",bgDelay=" + this.bgDelaySeconds
+                + ",suspend=" + this.useSuspend;
         android.util.Log.i("JinLite", "syncConfig swipeOn=" + swipeEnabled + " lockOn=" + lockEnabled
+                + " bgOn=" + bgEnabled
                 + " swipe=" + this.swipePkgs.size() + " lock=" + this.lockPkgs.size()
-                + " delay=" + this.lockDelaySeconds);
+                + " bg=" + this.bgPkgs.size()
+                + " delay=" + this.lockDelaySeconds + " bgDelay=" + this.bgDelaySeconds);
     }
 
     @Override
     public String status() {
         return "listener=" + listenerStatus + ";screen=" + screenStatus
                 + ";swipe=" + swipePkgs.size() + ";lock=" + lockPkgs.size()
-                + ";delay=" + lockDelaySeconds + ";last=" + lastEvent;
+                + ";bg=" + bgPkgs.size()
+                + ";delay=" + lockDelaySeconds + ";bgDelay=" + bgDelaySeconds
+                + ";last=" + lastEvent;
     }
 
     // ---------------- 划卡冻结（照 Thanox） ----------------
@@ -152,6 +243,35 @@ public class JinLiteService extends IJinLite.Stub {
                 @Override
                 public void onTaskMovedToFront(ActivityManager.RunningTaskInfo taskInfo) {
                     rememberTask(taskInfo);
+                    onBgForeground(taskInfo);
+                }
+
+                @Override
+                public void onTaskMovedToBack(ActivityManager.RunningTaskInfo taskInfo) {
+                    rememberTask(taskInfo);
+                    scheduleBg(taskInfo);
+                }
+
+                // 运行时 TaskStackListener 里有这个回调，编译期桩没声明，故不加 @Override
+                public void onTaskFocusChanged(int taskId, boolean focused) {
+                    if (!bgEnabled) {
+                        return;
+                    }
+                    String pkg = taskPkgs.get(taskId);
+                    int userId = taskUsers.containsKey(taskId) ? taskUsers.get(taskId) : 0;
+                    if (pkg == null) {
+                        android.util.Log.i("JinLite", "后台定时焦点未知任务: " + taskId
+                                + " focused=" + focused);
+                        return;
+                    }
+                    android.util.Log.i("JinLite", "后台定时焦点: " + pkg + " focused=" + focused);
+                    if (focused) {
+                        String key = keyOf(pkg, userId);
+                        bgForegroundKey = key;
+                        cancelBg(key);
+                    } else {
+                        scheduleBgPkg(pkg, userId);
+                    }
                 }
 
                 @Override
@@ -162,10 +282,45 @@ public class JinLiteService extends IJinLite.Stub {
             am.getClass().getMethod("registerTaskStackListener", listenerCls)
                     .invoke(am, listener);
             listenerStatus = "已注册";
+            // 服务启动前就已经在运行的任务不会再有 onTaskCreated：先补一份映射，
+            // 否则它第一次退后台时会被当成「未知任务」而不触发
+            seedRunningTasks();
             android.util.Log.i("JinLite", "registerTaskStackListener OK");
         } catch (Throwable t) {
             listenerStatus = "失败:" + t;
             android.util.Log.w("JinLite", "registerTaskStackListener 失败", t);
+        }
+    }
+
+    /** 把当前已有的任务补进 taskId → 包名/用户号映射。 */
+    private void seedRunningTasks() {
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) {
+                return;
+            }
+            java.util.List<android.app.ActivityManager.RunningTaskInfo> tasks =
+                    am.getRunningTasks(30);
+            if (tasks == null) {
+                return;
+            }
+            int count = 0;
+            for (android.app.ActivityManager.RunningTaskInfo info : tasks) {
+                if (info == null) {
+                    continue;
+                }
+                ComponentName cn = info.topActivity != null
+                        ? info.topActivity : info.baseActivity;
+                if (cn != null && cn.getPackageName() != null) {
+                    taskPkgs.put(info.taskId, cn.getPackageName());
+                    taskUsers.put(info.taskId, userOfTask(info));
+                    count++;
+                }
+            }
+            android.util.Log.i("JinLite", "补录已有任务 " + count + " 个");
+        } catch (Throwable t) {
+            android.util.Log.i("JinLite", "补录已有任务失败: " + t);
         }
     }
 
@@ -177,29 +332,166 @@ public class JinLiteService extends IJinLite.Stub {
         if (cn != null && cn.getPackageName() != null) {
             taskPkgs.put(info.taskId, cn.getPackageName());
         }
+        taskUsers.put(info.taskId, userOfTask(info));
     }
 
     /** 划卡：taskId 已被系统移除，200ms 后按名单决定是否冻结（与 Thanox 一致）。 */
     private void handleTaskRemoved(int taskId) {
         String pkg = taskPkgs.remove(taskId);
+        taskUsers.remove(taskId);
         if (pkg == null || pkg.isEmpty()) {
             return;
         }
+        cancelBgForPackage(pkg);
         final String target = pkg;
         handler.postDelayed(() -> {
-            if (!swipeEnabled) {
-                android.util.Log.i("JinLite", "划卡跳过（开关关）: " + target);
+            if (SELF_PKG.equals(target) || whitelist.contains(target)) {
+                android.util.Log.i("JinLite", "划卡跳过（白名单/自身）: " + target);
                 return;
             }
-            if (SELF_PKG.equals(target) || whitelist.contains(target)
-                    || !swipePkgs.contains(target)) {
-                android.util.Log.i("JinLite", "划卡跳过（不在名单/白名单）: " + target);
+            boolean swipeTarget = swipeEnabled && swipePkgs.contains(target);
+            // 后台定时名单内的应用划掉也立即处理，不需要额外开启划卡冻结（与 LSPosed 版一致）
+            boolean bgTarget = bgEnabled && bgKeyFor(target, 0) != null;
+            if (!swipeTarget && !bgTarget) {
+                android.util.Log.i("JinLite", "划卡跳过（不在名单）: " + target);
                 return;
             }
             lastEvent = "task_removed:" + target;
-            android.util.Log.i("JinLite", "划卡冻结: " + target);
+            android.util.Log.i("JinLite", (swipeTarget ? "划卡冻结: " : "划掉立即暂停: ") + target);
             freezePkgs(Collections.singleton(target));
         }, TASK_REMOVE_DELAY_MS);
+    }
+
+    // ---------------- 应用回后台定时冻结（走常驻服务，凚退出也生效） ----------------
+
+    private static String pkgOfTask(ActivityManager.RunningTaskInfo info) {
+        if (info == null) {
+            return null;
+        }
+        ComponentName cn = info.baseActivity != null ? info.baseActivity : info.topActivity;
+        return cn != null ? cn.getPackageName() : null;
+    }
+
+    /** RunningTaskInfo.userId（API 29+ 公开字段，取不到按主用户 0 处理）。 */
+    private static int userOfTask(ActivityManager.RunningTaskInfo info) {
+        try {
+            return info.getClass().getField("userId").getInt(info);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    private static String keyOf(String pkg, int userId) {
+        return userId == 0 ? pkg : pkg + "@" + userId;
+    }
+
+    /** 回前台：取消该实例尚未到点的定时冻结。 */
+    private void onBgForeground(ActivityManager.RunningTaskInfo info) {
+        String pkg = pkgOfTask(info);
+        if (pkg == null) {
+            return;
+        }
+        String key = keyOf(pkg, userOfTask(info));
+        bgForegroundKey = key;
+        cancelBg(key);
+    }
+
+    /** 退到后台：按设定秒数排队；到点仍在后台就执行。 */
+    private void scheduleBg(ActivityManager.RunningTaskInfo info) {
+        if (!bgEnabled || info == null) {
+            return;
+        }
+        String pkg = pkgOfTask(info);
+        if (pkg == null) {
+            // shell 身份下 RunningTaskInfo 的组件可能被抹掉，退回到 onTaskCreated 记录的映射
+            pkg = taskPkgs.get(info.taskId);
+        }
+        if (pkg == null) {
+            android.util.Log.i("JinLite", "后台定时跳过（未知包名）task=" + info.taskId);
+            return;
+        }
+        scheduleBgPkg(pkg, userOfTask(info));
+    }
+
+    /** 后台定时冻结的核心排队逻辑：同一实例只排一个，到点再确认。 */
+    private void scheduleBgPkg(String pkg, int userId) {
+        final String key = bgKeyFor(pkg, userId);
+        if (key == null) {
+            android.util.Log.i("JinLite", "后台定时跳过（不在名单/白名单）: " + pkg);
+            return;
+        }
+        if (pendingBg.containsKey(key) || pendingBg.size() >= MAX_PENDING_BG) {
+            return;
+        }
+        final String targetPkg = pkg;
+        final int delay = bgDelaySeconds;
+        final Runnable task = () -> {
+            pendingBg.remove(key);
+            try {
+                if (!bgEnabled || key.equals(bgForegroundKey)) {
+                    android.util.Log.i("JinLite", "后台定时跳过（已回前台）: " + key);
+                    return;
+                }
+                if (bgKeyFor(targetPkg, userId) == null) {
+                    return;
+                }
+                lastEvent = "bg:" + key;
+                android.util.Log.i("JinLite", "后台定时冻结: " + key);
+                freezePkgs(Collections.singleton(key));
+            } catch (Throwable t) {
+                android.util.Log.w("JinLite", "后台定时执行失败: " + key, t);
+            }
+        };
+        pendingBg.put(key, task);
+        // 多等 600ms 让窗口切换动画走完，避免把正在退场的界面误判成已退后台
+        handler.postDelayed(task, delay * 1000L + 600L);
+        android.util.Log.i("JinLite", "后台定时排队: " + key + " delay=" + delay);
+    }
+
+    private String bgKeyFor(String pkg, int userId) {
+        if (pkg == null || pkg.isEmpty() || SELF_PKG.equals(pkg)) {
+            return null;
+        }
+        if (whitelist.contains(pkg)) {
+            return null;
+        }
+        String key = keyOf(pkg, userId);
+        if (bgPkgs.contains(key)) {
+            return key;
+        }
+        return bgPkgs.contains(pkg) ? pkg : null;
+    }
+
+    private void cancelBg(String key) {
+        if (key == null) {
+            return;
+        }
+        Runnable pending = pendingBg.remove(key);
+        if (pending != null) {
+            handler.removeCallbacks(pending);
+        }
+    }
+
+    private void cancelBgForPackage(String pkg) {
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        synchronized (pendingBg) {
+            keys.addAll(pendingBg.keySet());
+        }
+        for (String key : keys) {
+            if (key.equals(pkg) || key.startsWith(pkg + "@")) {
+                cancelBg(key);
+            }
+        }
+    }
+
+    private void cancelAllPendingBg() {
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        synchronized (pendingBg) {
+            keys.addAll(pendingBg.keySet());
+        }
+        for (String key : keys) {
+            cancelBg(key);
+        }
     }
 
     // ---------------- 锁屏冻结（照 Thanox：每秒轮询 isInteractive） ----------------

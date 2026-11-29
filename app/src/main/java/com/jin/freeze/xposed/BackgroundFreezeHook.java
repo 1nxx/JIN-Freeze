@@ -18,7 +18,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 后台延时冻结（测试版）。
+ * 应用回后台定时冻结（测试版）。
  *
  * 机制：system_server 里注册 TaskStackListener，主要靠 onTaskStackChanged（每次任务栈变化都触发），
  * 直接读 RootWindowContainer 的「栈顶已恢复 Activity」拿到真值：
@@ -40,8 +40,6 @@ final class BackgroundFreezeHook {
     private static volatile boolean installed;
     private static Handler worker;
     private static TaskStackListener listener;
-    /** system_server 里常驻的 system Context（查音频 / 服务用）。 */
-    private static android.content.Context appContext;
     /** ActivityTaskManagerService 实例：读 RootWindowContainer / 按 taskId 反查包名。 */
     private static Object atms;
     private static String topSource = "";
@@ -54,7 +52,23 @@ final class BackgroundFreezeHook {
     private static final Map<String, Long> LAST_FROZEN = new HashMap<>();
     private static String lastForeground;
 
+    /** 栈变化去抖间隔：一串栈事件只触发一次栈顶反射读取。 */
+    private static final long TOP_DEBOUNCE_MS = 150L;
+    /** 去抖用的固定 Runnable，避免每次栈变化都新建。 */
+    private static final Runnable EVALUATE_TOP = () -> {
+        try {
+            evaluateTop();
+        } catch (Throwable t) {
+            log("栈评估异常：" + t);
+        }
+    };
+
     private BackgroundFreezeHook() {
+    }
+
+    /** 后台定时冻结关着：回调直接短路，不反射、不排队，避免空转发热。 */
+    private static boolean inactive() {
+        return !JinHookConfig.bgEnabled();
     }
 
     static synchronized void install(ClassLoader classLoader, HookKit kit) {
@@ -67,7 +81,6 @@ final class BackgroundFreezeHook {
             thread.start();
             worker = new Handler(thread.getLooper());
             atms = resolveAtms();
-            appContext = systemContext();
             // onSystemServerStarting 阶段 IActivityManager 还没 publish，注册要等它就绪
             registerWhenReady(kit, 0);
         } catch (Throwable t) {
@@ -129,12 +142,18 @@ final class BackgroundFreezeHook {
         return new TaskStackListener() {
             @Override
             public void onTaskStackChanged() {
-                post(BackgroundFreezeHook::evaluateTop);
+                // 高频回调：去抖合并，一串栈事件只触发一次栈顶反射读取
+                Handler handler = worker;
+                if (handler == null) {
+                    return;
+                }
+                handler.removeCallbacks(EVALUATE_TOP);
+                handler.postDelayed(EVALUATE_TOP, TOP_DEBOUNCE_MS);
             }
 
             @Override
             public void onTaskCreated(int taskId, ComponentName componentName) {
-                if (componentName == null || componentName.getPackageName() == null) {
+                if (inactive() || componentName == null || componentName.getPackageName() == null) {
                     return;
                 }
                 final String pkg = componentName.getPackageName();
@@ -143,16 +162,23 @@ final class BackgroundFreezeHook {
 
             @Override
             public void onTaskMovedToFront(ActivityManager.RunningTaskInfo info) {
-                onTaskFront(info);
+                if (!inactive()) {
+                    onTaskFront(info);
+                }
             }
 
             @Override
             public void onTaskMovedToBack(ActivityManager.RunningTaskInfo info) {
-                onTaskBack(info);
+                if (!inactive()) {
+                    onTaskBack(info);
+                }
             }
 
             // 运行时 TaskStackListener 里有这两个回调，编译期桩没声明，故不加 @Override
             public void onTaskFocusChanged(int taskId, boolean focused) {
+                if (inactive()) {
+                    return;
+                }
                 post(() -> {
                     String[] entry = TASK_PKGS.get(taskId);
                     if (entry == null) {
@@ -174,7 +200,7 @@ final class BackgroundFreezeHook {
 
             // 划掉任务：onTaskRemovalStarted 在移除前触发，能直接拿到包名；onTaskRemoved 兜底
             public void onTaskRemovalStarted(ActivityManager.RunningTaskInfo info) {
-                if (info == null) {
+                if (inactive() || info == null) {
                     return;
                 }
                 final int taskId = info.taskId;
@@ -185,7 +211,9 @@ final class BackgroundFreezeHook {
             }
 
             public void onTaskRemoved(int taskId) {
-                post(() -> onTaskSwiped(taskId, null, 0));
+                if (!inactive()) {
+                    post(() -> onTaskSwiped(taskId, null, 0));
+                }
             }
         };
     }
@@ -195,6 +223,11 @@ final class BackgroundFreezeHook {
      * 旧包退后台 → 排队冻结；新包 → 取消自己的待执行。
      */
     private static void evaluateTop() {
+        // 开关全关：不做任何栈顶反射，只清掉前台标记，避免开启后误判切换
+        if (inactive()) {
+            lastForeground = null;
+            return;
+        }
         String key = currentTopKey();
         if (key == null) {
             return;
@@ -252,10 +285,12 @@ final class BackgroundFreezeHook {
 
     /**
      * 任务被划掉（最近任务里清掉、或一键清理）：
-     * 名单内的应用立即暂停，不依赖划卡冻结开关。
-     * 放音频 / 前台服务 / 分屏小窗这些「到点不冻」的应用，手动划掉时按用户意图处理，直接暂停。
+     * 后台定时名单内的应用立即处理，不依赖划卡冻结开关。
      */
     private static void onTaskSwiped(int taskId, String hintPkg, int hintUser) {
+        if (inactive()) {
+            return;
+        }
         String[] entry = TASK_PKGS.remove(taskId);
         String pkg = entry != null ? entry[0] : hintPkg;
         int user = entry != null ? parseUser(entry[1]) : hintUser;
@@ -297,7 +332,7 @@ final class BackgroundFreezeHook {
         }
     }
 
-    /** 实例退到后台：按延时排队暂停；同一实例只排一个。 */
+    /** 实例退到后台：按设定秒数排队定时冻结；同一实例只排一个。 */
     private static void markBackground(String key, String pkg, int userId) {
         FOREGROUND.remove(key);
         Handler handler = worker;
@@ -311,6 +346,7 @@ final class BackgroundFreezeHook {
             log("跳过（不在范围） " + key);
             return;
         }
+        final int delay = JinHookConfig.bgDelaySeconds();
         final Runnable task = () -> {
             PENDING.remove(key);
             try {
@@ -322,13 +358,6 @@ final class BackgroundFreezeHook {
                     log("到点跳过（不在范围） " + key);
                     return;
                 }
-                // 放音频 / 有前台服务 / 仍可见（分屏、小窗、画中画）都不冻：
-                // 这些情况系统仍认为应用在工作，冻掉会中断播放、下载或正在看的画面
-                String reason = skipReason(pkg, userId);
-                if (reason != null) {
-                    log("到点跳过（" + reason + "） " + key);
-                    return;
-                }
                 // 同一个切换会同时收到栈变化 / 焦点 / 移后台三种事件，2 秒内只冻一次
                 long now = android.os.SystemClock.elapsedRealtime();
                 Long last = LAST_FROZEN.get(key);
@@ -336,14 +365,14 @@ final class BackgroundFreezeHook {
                     return;
                 }
                 LAST_FROZEN.put(key, now);
-                log("到点暂停 " + key + " " + probe(pkg));
-                JinFreeze.freezeSuspended(pkg, "bg", userId);
+                log("到点暂停 " + key + " 延时");
+                // 跟随当前模式（暂停/冻结/隐藏），由 freezeOne 决定
+                JinFreeze.freeze(pkg, "bg", userId);
             } catch (Throwable t) {
                 log("执行失败 " + key + "：" + t);
             }
         };
         PENDING.put(key, task);
-        int delay = JinHookConfig.bgDelaySeconds();
         // 额外等 600ms 让窗口切换动画走完，避免把「正在退场」的界面误判成还可见
         long wait = delay * 1000L + 600L;
         log("排队 " + key + " 延时 " + delay + "s");
@@ -477,216 +506,6 @@ final class BackgroundFreezeHook {
             JinRecents.TaskInfo info = JinRecents.packageOfTask(atms, taskId);
             return info != null ? info.pkg : null;
         } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    /** 到点前的「不该冻」判断，返回原因（null = 可以冻）：
-     * 1. 正在放音频（音乐、视频、播客）——冻掉会直接断声；
-     * 2. 有前台服务（下载、导航、录音）——冻掉会中断任务；
-     * 3. 还有可见界面（分屏、小窗、画中画）——只是没拿到焦点，并没有退到后台。
-     * 任何一项判断失败都当作「不跳过」，保持功能可用。
-     */
-    private static String skipReason(String pkg, int userId) {
-        int uid = uidOf(pkg, userId);
-        if (uid >= 0) {
-            try {
-                if (playingAudio(uid)) {
-                    return "正在播放音频";
-                }
-            } catch (Throwable ignored) {
-            }
-            try {
-                if (hasForegroundService(uid)) {
-                    return "有前台服务";
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        try {
-            if (hasVisibleActivity(pkg)) {
-                return "仍可见（分屏/小窗）";
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    /** 该 uid 是否有活跃的音频播放（AudioManager.getActivePlaybackConfigurations）。 */
-    private static boolean playingAudio(int uid) throws Throwable {
-        if (appContext == null) {
-            return false;
-        }
-        Object am = appContext.getSystemService(android.content.Context.AUDIO_SERVICE);
-        if (am == null) {
-            return false;
-        }
-        Object listObj = am.getClass().getMethod("getActivePlaybackConfigurations").invoke(am);
-        if (!(listObj instanceof java.util.List)) {
-            return false;
-        }
-        for (Object config : (java.util.List<?>) listObj) {
-            if (config == null) {
-                continue;
-            }
-            boolean active = false;
-            Object state = callNoArg(config, "isActive");
-            if (state instanceof Boolean) {
-                active = (Boolean) state;
-            }
-            if (!active) {
-                // AudioPlaybackConfiguration.PLAYER_STATE_STARTED = 2
-                Object playerState = callNoArg(config, "getPlayerState");
-                active = playerState instanceof Integer && ((Integer) playerState) == 2;
-            }
-            if (!active) {
-                continue;
-            }
-            Object clientUid = callNoArg(config, "getClientUid");
-            if (clientUid instanceof Integer && ((Integer) clientUid) == uid) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** 该 uid 是否有前台服务（getRunningServices → RunningServiceInfo.foreground）。 */
-    private static boolean hasForegroundService(int uid) throws Throwable {
-        if (appContext == null) {
-            return false;
-        }
-        Object am = appContext.getSystemService(android.content.Context.ACTIVITY_SERVICE);
-        if (am == null) {
-            return false;
-        }
-        Object listObj = am.getClass().getMethod("getRunningServices", int.class)
-                .invoke(am, Integer.MAX_VALUE);
-        if (!(listObj instanceof java.util.List)) {
-            return false;
-        }
-        for (Object service : (java.util.List<?>) listObj) {
-            if (service == null) {
-                continue;
-            }
-            Object serviceUid = JinRecents.field(service, "uid");
-            Object foreground = JinRecents.field(service, "foreground");
-            if (serviceUid instanceof Integer && (Integer) serviceUid == uid
-                    && Boolean.TRUE.equals(foreground)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * 该应用是否还「真的显示着」且不在全屏里（分屏、悬浮小窗、画中画）。
-     * 两个条件同时满足才算：
-     * 1. 窗口模式不是全屏（1）——分屏/小窗/画中画的模式都不同；
-     * 2. 界面仍处于可见请求状态——已经退到桌面时系统会把它标成不可见，不会误判。
-     * 只有窗口模式而不看可见性，会把「已经收起的悬浮窗」也算进来；
-     * 只看可见性又会把退场动画中的界面算进来：所以两个一起用。
-     */
-    private static boolean hasVisibleActivity(String pkg) {
-        Object root = JinRecents.field(atms, "mRootWindowContainer");
-        return hasNonFullscreenActivity(root, pkg, 0);
-    }
-
-    private static boolean hasNonFullscreenActivity(Object container, String pkg, int depth) {
-        if (container == null || depth > 8) {
-            return false;
-        }
-        try {
-            Object name = JinRecents.field(container, "packageName");
-            if (name instanceof String && pkg.equals(name)) {
-                Object mode = callNoArg(container, "getWindowingMode");
-                boolean nonFullscreen = mode instanceof Integer
-                        && (Integer) mode != 0 && (Integer) mode != 1;
-                if (nonFullscreen) {
-                    Object visible = JinRecents.field(container, "mVisibleRequested");
-                    if (visible instanceof Boolean && (Boolean) visible) {
-                        return true;
-                    }
-                }
-            }
-            Object children = JinRecents.field(container, "mChildren");
-            if (children instanceof java.util.List) {
-                for (Object child : (java.util.List<?>) children) {
-                    if (hasNonFullscreenActivity(child, pkg, depth + 1)) {
-                        return true;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
-
-    /** 诊断用：把三项检查的结果拼成一行，冻结时一起写进日志。 */
-    private static String probe(String pkg) {
-        String visible;
-        String audio;
-        String service;
-        try {
-            visible = String.valueOf(hasVisibleActivity(pkg));
-        } catch (Throwable t) {
-            visible = "?";
-        }
-        int uid = uidOf(pkg, 0);
-        try {
-            audio = String.valueOf(playingAudio(uid));
-        } catch (Throwable t) {
-            audio = "?";
-        }
-        try {
-            service = String.valueOf(hasForegroundService(uid));
-        } catch (Throwable t) {
-            service = "?";
-        }
-        return "visible=" + visible + " audio=" + audio + " fgs=" + service;
-    }
-
-    /** pkg + 用户 → uid；取不到返回 -1（调用方按「不跳过」处理）。 */
-    private static int uidOf(String pkg, int userId) {
-        try {
-            Object pm = Class.forName("android.app.AppGlobals")
-                    .getMethod("getPackageManager").invoke(null);
-            for (java.lang.reflect.Method method : pm.getClass().getMethods()) {
-                if (!"getPackageUid".equals(method.getName())
-                        || method.getParameterCount() != 3) {
-                    continue;
-                }
-                Class<?>[] types = method.getParameterTypes();
-                Object[] args = new Object[types.length];
-                for (int i = 0; i < types.length; i++) {
-                    if (types[i] == String.class) {
-                        args[i] = pkg;
-                    } else if (types[i] == int.class) {
-                        args[i] = i == types.length - 1 ? userId : 0;
-                    } else if (types[i] == long.class) {
-                        args[i] = 0L;
-                    } else {
-                        return -1;
-                    }
-                }
-                Object result = method.invoke(pm, args);
-                return result instanceof Integer ? (Integer) result : -1;
-            }
-        } catch (Throwable ignored) {
-        }
-        return -1;
-    }
-
-    /** 反射取 ActivityThread.getSystemContext()：system_server 里常驻的 Context。 */
-    private static android.content.Context systemContext() {
-        try {
-            Class<?> activityThread = Class.forName("android.app.ActivityThread");
-            Object current = activityThread.getMethod("currentActivityThread").invoke(null);
-            java.lang.reflect.Method method =
-                    activityThread.getDeclaredMethod("getSystemContext");
-            method.setAccessible(true);
-            return (android.content.Context) method.invoke(current);
-        } catch (Throwable t) {
-            log("取 system Context 失败：" + t);
             return null;
         }
     }

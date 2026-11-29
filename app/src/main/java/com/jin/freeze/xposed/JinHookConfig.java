@@ -51,11 +51,11 @@ public final class JinHookConfig {
         final boolean suspend;
         /** 用户标记隐藏的实例键：划卡/锁屏遇到它们改走隐藏，不再冻结。 */
         final Set<String> hiddenIntent;
-        /** 后台延时冻结开关（测试）。 */
+        /** 应用回后台定时冻结开关（测试）。 */
         final boolean bgEnabled;
         /** 退到后台后的延时秒数，0 = 立即。 */
         final int bgDelaySeconds;
-        /** 后台延时冻结自己的标签勾选；null = 未写该字段（视为全选）。 */
+        /** 应用回后台定时冻结自己的标签勾选；null = 未写该字段（视为全选）。 */
         final Set<String> bgSelected;
 
         Snapshot(boolean enabled, boolean lockEnabled, int lockDelaySeconds,
@@ -176,9 +176,9 @@ public final class JinHookConfig {
     }
 
     /**
-     * 后台延时冻结用：该实例退到后台后是否应该被暂停。
+     * 应用回后台定时冻结用：该实例退到后台后是否应该被处理。
      * 与划卡/锁屏共用名单与白名单口径，标签过滤走自己的 bg_tags。
-     * 用户标记隐藏的实例不参与（隐藏由隐藏通道单独管）。
+     * 标记隐藏的实例也参与：到点由 freezeOne 走隐藏通道（隐藏应用模式下的「已隐藏的隐藏」）。
      */
     public static boolean bgFreezeTarget(String pkg, int userId) {
         if (pkg == null || pkg.isEmpty()) {
@@ -195,9 +195,6 @@ public final class JinHookConfig {
             }
             key = pkg;
         }
-        if (snap.hiddenIntent.contains(key) || snap.hiddenIntent.contains(pkg)) {
-            return false;
-        }
         return passesTags(snap, key, snap.bgSelected);
     }
 
@@ -205,6 +202,12 @@ public final class JinHookConfig {
     public static int bgDelaySeconds() {
         Snapshot snap = snapshot();
         return snap == null ? 0 : snap.bgDelaySeconds;
+    }
+
+    /** 应用回后台定时冻结开关。 */
+    public static boolean bgEnabled() {
+        Snapshot snap = snapshot();
+        return snap != null && snap.bgEnabled;
     }
 
     /** 标签口径：一个都没勾不冻；包没有标签信息则不参与过滤（按名单冻结）。 */    private static boolean passesTags(Snapshot snap, String key, Set<String> selected) {

@@ -79,9 +79,11 @@ final class DoLHook {
                 app.flags &= ~FLAG_SUSPENDED;
                 kit.log("DoL 清除 suspend 标记: " + pkg);
                 if (JinHookConfig.silentOpenEnabled()) {
-                    // 静默打开：真正取消暂停，应用回后台也不会再自动暂停
+                    // 静默打开：清标记先放行这次启动，真正解暂停放到后台线程做，
+                    // 避免在 ActivityStarter 主线程同步调 PMS 造成状态不一致（resume 崩溃/重载）。
+                    // 真解冻后应用是非 suspended，可正常启动与播放。
                     int targetUser = users.contains(userId) ? userId : users.get(0);
-                    JinFreeze.unfreezeNow(pkg, targetUser);
+                    JinFreeze.unfreezeNowAsync(pkg, targetUser);
                     kit.log("静默打开解暂停: " + pkg);
                 }
             }

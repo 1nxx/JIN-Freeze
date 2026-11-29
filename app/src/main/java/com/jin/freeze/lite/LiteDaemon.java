@@ -87,12 +87,15 @@ public final class LiteDaemon {
             JSONObject root = new JSONObject(new String(data, 0, off, "UTF-8"));
             String[] swipe = readArray(root, "swipe");
             String[] lock = readArray(root, "lock");
+            String[] bg = readArray(root, "bg");
             String[] white = readArray(root, "white");
             String[] hidden = readArray(root, "hidden");
-            core.syncConfig(swipe, lock, white, hidden,
+            core.syncConfig(swipe, lock, bg, white, hidden,
                     root.optBoolean("swipeOn", false),
                     root.optBoolean("lockOn", false),
+                    root.optBoolean("bgOn", false),
                     root.optInt("delay", 0),
+                    root.optInt("bgDelay", 0),
                     root.optBoolean("suspend", false));
             android.util.Log.i("JinLite", "daemon 配置已更新");
         } catch (Throwable t) {

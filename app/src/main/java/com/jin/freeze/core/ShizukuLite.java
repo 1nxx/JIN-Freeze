@@ -27,6 +27,9 @@ public final class ShizukuLite {
     private static final String KEY_SWIPE = "sz_swipe_enabled";
     private static final String KEY_LOCK = "sz_lock_enabled";
     private static final String KEY_DELAY = "sz_lock_delay";
+    /** 应用回后台定时冻结：开关与延时（秒）。 */
+    private static final String KEY_BG = "sz_bg_enabled";
+    private static final String KEY_BG_DELAY = "sz_bg_delay";
     private static final String KEY_KEEP_ICON = "keep_launcher_icon";
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -93,6 +96,26 @@ public final class ShizukuLite {
         prefs(c).edit().putInt(KEY_DELAY, v).apply();
     }
 
+    /** 应用回后台定时冻结：默认关。 */
+    public static boolean bgEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_BG, false);
+    }
+
+    public static void setBgEnabled(Context c, boolean on) {
+        prefs(c).edit().putBoolean(KEY_BG, on).apply();
+    }
+
+    /** 退到后台后的延时秒数：0 表示立即，范围 0-300。 */
+    public static int bgDelaySeconds(Context c) {
+        int v = prefs(c).getInt(KEY_BG_DELAY, 0);
+        return Math.max(0, Math.min(SwipeFreeze.LOCK_DELAY_MAX, v));
+    }
+
+    public static void setBgDelaySeconds(Context c, int seconds) {
+        int v = Math.max(0, Math.min(SwipeFreeze.LOCK_DELAY_MAX, seconds));
+        prefs(c).edit().putInt(KEY_BG_DELAY, v).apply();
+    }
+
     public static boolean ready() {
         return service != null;
     }
@@ -111,7 +134,7 @@ public final class ShizukuLite {
                 || !ShizukuGate.available(app)) {
             return;
         }
-        if (!enabled(app) && !lockEnabled(app)) {
+        if (!enabled(app) && !lockEnabled(app) && !bgEnabled(app)) {
             return;
         }
         bind(app);
@@ -155,8 +178,8 @@ public final class ShizukuLite {
                             .daemon(true)
                             .processNameSuffix("lite")
                             .debuggable(false)
-                            // 跟应用版本走：升级后 Shizuku 会重启 lite 服务，避免继续跑旧 dex
-                            .version(versionCode(app));
+                            // 跟应用版本 + APK 时间戳走：升级后 Shizuku 会重启 lite 服务，避免继续跑旧 dex
+                            .version(serviceVersion(app));
                 }
                 Shizuku.bindUserService(args, conn());
             } catch (Throwable t) {
@@ -170,6 +193,7 @@ public final class ShizukuLite {
     private static void push(Context app) {
         Set<String> swipe = SwipeFreeze.packagesForTags(app, SwipeFreeze.selectedTags(app));
         Set<String> lock = SwipeFreeze.packagesForTags(app, SwipeFreeze.lockSelectedTags(app));
+        Set<String> bg = SwipeFreeze.packagesForTags(app, SwipeFreeze.bgSelectedTags(app));
         Set<String> white = Whitelist.enabled(app)
                 ? prefs(app).getStringSet("freeze_whitelist", null)
                 : null;
@@ -178,7 +202,9 @@ public final class ShizukuLite {
         boolean suspend = prefs(app).getBoolean(KEY_KEEP_ICON, false);
         boolean swipeOn = enabled(app);
         boolean lockOn = lockEnabled(app);
+        boolean bgOn = bgEnabled(app);
         int delay = lockDelaySeconds(app);
+        int bgDelay = bgDelaySeconds(app);
         // 用户标记隐藏的实例键：划卡/锁屏不再冻结它们
         Set<String> hidden = HideSupport.hiddenIntentKeys(app);
 
@@ -186,8 +212,9 @@ public final class ShizukuLite {
         if (s != null) {
             try {
                 s.syncConfig(swipe.toArray(new String[0]), lock.toArray(new String[0]),
+                        bg.toArray(new String[0]),
                         whitelist.toArray(new String[0]), hidden.toArray(new String[0]),
-                        swipeOn, lockOn, delay, suspend);
+                        swipeOn, lockOn, bgOn, delay, bgDelay, suspend);
                 lastError = "";
                 stopDaemon();
             } catch (Throwable t) {
@@ -196,8 +223,9 @@ public final class ShizukuLite {
             return;
         }
         // UserService 没连上：配置写到 /data/local/tmp，交给 app_process 守护
-        writeDaemonConfig(app, swipe, lock, whitelist, hidden, swipeOn, lockOn, delay, suspend);
-        boolean on = swipeOn || lockOn;
+        writeDaemonConfig(app, swipe, lock, bg, whitelist, hidden,
+                swipeOn, lockOn, bgOn, delay, bgDelay, suspend);
+        boolean on = swipeOn || lockOn || bgOn;
         if (!on) {
             stopDaemon();
             return;
@@ -212,18 +240,22 @@ public final class ShizukuLite {
     // ---------------- app_process 守护（UserService 起不来时的载体） ----------------
 
     private static void writeDaemonConfig(Context app, Set<String> swipe, Set<String> lock,
-                                          Set<String> whitelist, Set<String> hidden,
-                                          boolean swipeOn, boolean lockOn,
-                                          int delay, boolean suspend) {
+                                          Set<String> bg, Set<String> whitelist,
+                                          Set<String> hidden,
+                                          boolean swipeOn, boolean lockOn, boolean bgOn,
+                                          int delay, int bgDelay, boolean suspend) {
         try {
             org.json.JSONObject root = new org.json.JSONObject();
             root.put("swipe", new org.json.JSONArray(swipe));
             root.put("lock", new org.json.JSONArray(lock));
+            root.put("bg", new org.json.JSONArray(bg));
             root.put("white", new org.json.JSONArray(whitelist));
             root.put("hidden", new org.json.JSONArray(hidden));
             root.put("swipeOn", swipeOn);
             root.put("lockOn", lockOn);
+            root.put("bgOn", bgOn);
             root.put("delay", delay);
+            root.put("bgDelay", bgDelay);
             root.put("suspend", suspend);
             String b64 = android.util.Base64.encodeToString(
                     root.toString().getBytes("UTF-8"), android.util.Base64.NO_WRAP);
@@ -236,7 +268,7 @@ public final class ShizukuLite {
 
     private static void ensureDaemon(Context app) {
         try {
-            final String vc = String.valueOf(versionCode(app));
+            final String vc = String.valueOf(serviceVersion(app));
             if (daemonRunning()) {
                 // 守护进程把 dex 加载在内存里，应用升级后它仍在跑旧逻辑（例如不认识隐藏名单）：
                 // 版本不一致就重启它，否则划卡/锁屏会一直按旧代码冻结
@@ -303,6 +335,20 @@ public final class ShizukuLite {
             return app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionCode;
         } catch (Throwable t) {
             return 1;
+        }
+    }
+
+    /**
+     * 服务版本号：versionCode + APK 修改时间（分钟）。
+     * 不升 versionCode 时，重装新 APK 也会变化，从而让 Shizuku UserService 与
+     * app_process 守护重启、加载新代码，避免继续跑旧 dex。
+     */
+    private static int serviceVersion(Context app) {
+        try {
+            long stamp = new java.io.File(app.getPackageCodePath()).lastModified() / 60000L;
+            return versionCode(app) * 1000 + (int) (stamp % 1000);
+        } catch (Throwable t) {
+            return versionCode(app);
         }
     }
 }

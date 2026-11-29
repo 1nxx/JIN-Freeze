@@ -31,7 +31,7 @@ public final class AppIconCache {
      * 之前直接拿 192 当上限，实际只够存 1 个 72dp 图标，冷启动第二次渲染时
      * 图标全部落空、只能先显示占位图，看起来就是列表「先空一片、再慢慢补全」。
      */
-    private static final int MAX_KB = (int) Math.min(48L * 1024L,
+    private static final int MAX_KB = (int) Math.min(24L * 1024L,
             Math.max(16L * 1024L, Runtime.getRuntime().maxMemory() / 1024L / 8L));
     // v3：图标改为优先取启动器（含 MIUI/HyperOS 主题图标），旧缓存里的默认图标不再适用
     private static final String DIR_NAME = "jin_icons3";

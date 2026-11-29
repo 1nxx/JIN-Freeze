@@ -126,8 +126,7 @@ final class JinRecents {
     }
 
     /** 删除前快照：删完任务对象就散了。 */
-    static List<TaskInfo> snapshotRecentTasks(Object atms) {
-        Map<String, TaskInfo> result = new LinkedHashMap<>();
+    static List<TaskInfo> snapshotRecentTasks(Object atms) {        Map<String, TaskInfo> result = new LinkedHashMap<>();
         for (Object task : recentTaskList(atms)) {
             TaskInfo info = packageOfTask(task);
             if (info != null && !result.containsKey(info.pkg)) {
