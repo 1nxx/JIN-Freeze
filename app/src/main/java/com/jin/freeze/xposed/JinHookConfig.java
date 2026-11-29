@@ -51,12 +51,19 @@ public final class JinHookConfig {
         final boolean suspend;
         /** 用户标记隐藏的实例键：划卡/锁屏遇到它们改走隐藏，不再冻结。 */
         final Set<String> hiddenIntent;
+        /** 后台延时冻结开关（测试）。 */
+        final boolean bgEnabled;
+        /** 退到后台后的延时秒数，0 = 立即。 */
+        final int bgDelaySeconds;
+        /** 后台延时冻结自己的标签勾选；null = 未写该字段（视为全选）。 */
+        final Set<String> bgSelected;
 
         Snapshot(boolean enabled, boolean lockEnabled, int lockDelaySeconds,
                  Set<String> packages, Map<String, Set<String>> tags,
                  Map<String, String> labels, Set<String> selected, Set<String> lockSelected,
                  boolean noLaunchBg, boolean silentOpen, boolean suspend,
-                 Set<String> hiddenIntent) {
+                 Set<String> hiddenIntent, boolean bgEnabled, int bgDelaySeconds,
+                 Set<String> bgSelected) {
             this.enabled = enabled;
             this.lockEnabled = lockEnabled;
             this.lockDelaySeconds = lockDelaySeconds;
@@ -69,6 +76,9 @@ public final class JinHookConfig {
             this.silentOpen = silentOpen;
             this.suspend = suspend;
             this.hiddenIntent = hiddenIntent;
+            this.bgEnabled = bgEnabled;
+            this.bgDelaySeconds = bgDelaySeconds;
+            this.bgSelected = bgSelected;
         }
     }
 
@@ -165,8 +175,39 @@ public final class JinHookConfig {
         return instances;
     }
 
-    /** 标签口径：一个都没勾不冻；包没有标签信息则不参与过滤（按名单冻结）。 */
-    private static boolean passesTags(Snapshot snap, String key, Set<String> selected) {
+    /**
+     * 后台延时冻结用：该实例退到后台后是否应该被暂停。
+     * 与划卡/锁屏共用名单与白名单口径，标签过滤走自己的 bg_tags。
+     * 用户标记隐藏的实例不参与（隐藏由隐藏通道单独管）。
+     */
+    public static boolean bgFreezeTarget(String pkg, int userId) {
+        if (pkg == null || pkg.isEmpty()) {
+            return false;
+        }
+        Snapshot snap = snapshot();
+        if (snap == null || !snap.bgEnabled) {
+            return false;
+        }
+        String key = instanceKey(pkg, userId);
+        if (!snap.packages.contains(key)) {
+            if (!snap.packages.contains(pkg)) {
+                return false;
+            }
+            key = pkg;
+        }
+        if (snap.hiddenIntent.contains(key) || snap.hiddenIntent.contains(pkg)) {
+            return false;
+        }
+        return passesTags(snap, key, snap.bgSelected);
+    }
+
+    /** 后台延时秒数；配置读不到时按 0（立即）处理。 */
+    public static int bgDelaySeconds() {
+        Snapshot snap = snapshot();
+        return snap == null ? 0 : snap.bgDelaySeconds;
+    }
+
+    /** 标签口径：一个都没勾不冻；包没有标签信息则不参与过滤（按名单冻结）。 */    private static boolean passesTags(Snapshot snap, String key, Set<String> selected) {
         if (selected != null && selected.isEmpty()) {
             return false;
         }
@@ -273,9 +314,12 @@ public final class JinHookConfig {
 
         Set<String> selected = readIds(root, "selected");
         Set<String> lockSelected = readIds(root, "lock_tags");
+        Set<String> bgSelected = readIds(root, "bg_tags");
         boolean noLaunchBg = root.optBoolean("no_launch_bg", false);
         boolean silentOpen = root.optBoolean("silent_open", false);
         boolean suspend = root.optBoolean("suspend", false);
+        boolean bgEnabled = root.optBoolean("bg_enabled", false);
+        int bgDelaySeconds = Math.max(0, Math.min(300, root.optInt("bg_delay", 0)));
         Set<String> hiddenIntent = new HashSet<>();
         JSONArray hiddenArr = root.optJSONArray("hidden");
         if (hiddenArr != null) {
@@ -290,7 +334,8 @@ public final class JinHookConfig {
                 Collections.unmodifiableSet(packages),
                 Collections.unmodifiableMap(tags), Collections.unmodifiableMap(labels),
                 selected, lockSelected, noLaunchBg, silentOpen, suspend,
-                Collections.unmodifiableSet(hiddenIntent));
+                Collections.unmodifiableSet(hiddenIntent),
+                bgEnabled, bgDelaySeconds, bgSelected);
     }
 
     /** 消除启动白底开关：配置里显式打开才生效，默认关、完全走系统默认。 */

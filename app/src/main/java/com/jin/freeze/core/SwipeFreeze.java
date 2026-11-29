@@ -41,6 +41,12 @@ public final class SwipeFreeze {
     public static final String KEY_LOCK_DELAY = "lock_freeze_delay_seconds";
     /** 锁屏冻结自己的标签过滤（与划卡冻结互不影响）。 */
     public static final String KEY_LOCK_TAGS = "lock_freeze_tags";
+    /** 后台延时冻结开关（测试）：应用退到后台后按延时暂停。 */
+    public static final String KEY_BG_ENABLED = "bg_freeze_enabled";
+    /** 后台延时秒数（0-300），0 表示退到后台立即冻结。 */
+    public static final String KEY_BG_DELAY = "bg_freeze_delay_seconds";
+    /** 后台延时冻结自己的标签过滤。 */
+    public static final String KEY_BG_TAGS = "bg_freeze_tags";
     /** 消除启动白底（HyperOS 4 专属，默认关）：模块把系统预启动动画的白/黑底板透明化。 */
     public static final String KEY_NO_LAUNCH_BG = "no_launch_bg";
     /** 静默打开置灰图标：真正取消暂停后静默打开，回后台也不再自动暂停，默认关。 */
@@ -124,6 +130,39 @@ public final class SwipeFreeze {
 
     public static void setLockSelectedTags(Context context, Set<String> ids) {
         prefs(context).edit().putStringSet(KEY_LOCK_TAGS, new HashSet<>(ids)).apply();
+    }
+
+    /** 后台延时冻结（测试）：默认关。 */
+    public static boolean bgFreezeEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_BG_ENABLED, false);
+    }
+
+    public static void setBgFreezeEnabled(Context context, boolean on) {
+        prefs(context).edit().putBoolean(KEY_BG_ENABLED, on).apply();
+    }
+
+    /** 退到后台后的延时秒数：0 表示立即冻结，范围 0-300。 */
+    public static int bgDelaySeconds(Context context) {
+        int value = prefs(context).getInt(KEY_BG_DELAY, 0);
+        return Math.max(0, Math.min(LOCK_DELAY_MAX, value));
+    }
+
+    public static void setBgDelaySeconds(Context context, int seconds) {
+        int value = Math.max(0, Math.min(LOCK_DELAY_MAX, seconds));
+        prefs(context).edit().putInt(KEY_BG_DELAY, value).apply();
+    }
+
+    /** 后台延时冻结的标签过滤；null = 从未改过，按「全选」处理。 */
+    public static Set<String> bgSelectedTags(Context context) {
+        if (!prefs(context).contains(KEY_BG_TAGS)) {
+            return null;
+        }
+        Set<String> raw = prefs(context).getStringSet(KEY_BG_TAGS, null);
+        return raw == null ? null : new HashSet<>(raw);
+    }
+
+    public static void setBgSelectedTags(Context context, Set<String> ids) {
+        prefs(context).edit().putStringSet(KEY_BG_TAGS, new HashSet<>(ids)).apply();
     }
 
     /** 消除启动白底：默认关，关闭时完全按系统默认的启动动画走。 */
@@ -306,6 +345,7 @@ public final class SwipeFreeze {
         }
         Set<String> selected = selectedTags(context);
         Set<String> lockSelected = lockSelectedTags(context);
+        Set<String> bgSelected = bgSelectedTags(context);
 
         // 白名单里的实例任何冻结通道都不冻：按实例键精确剔除，主用户与分身互不牵连
         Set<String> white = Whitelist.enabled(context)
@@ -323,6 +363,9 @@ public final class SwipeFreeze {
             // 锁屏冻结独立开关与延时（秒），hook 侧锁屏时读取
             root.put("lock_enabled", lockEnabled(context));
             root.put("lock_delay", lockDelaySeconds(context));
+            // 后台延时冻结（测试）：退到后台后按秒数暂停
+            root.put("bg_enabled", bgFreezeEnabled(context));
+            root.put("bg_delay", bgDelaySeconds(context));
             // 消除启动白底：hook 侧在图标启动时读，关掉就完全走系统默认
             root.put("no_launch_bg", noLaunchBg(context));
             // 活体解冻：hook 侧拦截 startActivity，点图标先把冻结应用解冻再放行
@@ -364,6 +407,9 @@ public final class SwipeFreeze {
             }
             if (lockSelected != null) {
                 root.put("lock_tags", new JSONArray(lockSelected));
+            }
+            if (bgSelected != null) {
+                root.put("bg_tags", new JSONArray(bgSelected));
             }
         } catch (Exception ignored) {
         }

@@ -113,6 +113,42 @@ final class JinFreeze {
     }
 
     /**
+     * 后台延时冻结（测试）：不管列表是否开启「保留桌面图标」，一律走暂停，
+     * 避免应用退到后台后图标被摘掉；暂停后再补一刀 force-stop 结束进程。
+     */
+    static void freezeSuspended(String pkg, String reason, int userId) {
+        if (pkg == null || pkg.isEmpty()) {
+            return;
+        }
+        if (SELF_PKG.equals(pkg) || "android".equals(pkg)) {
+            return;
+        }
+        final String key = userId == 0 ? pkg : pkg + "@" + userId;
+        if (!IN_FLIGHT.add(key)) {
+            return;
+        }
+        EXECUTOR.execute(() -> {
+            boolean ok;
+            try {
+                if (JinHookConfig.hiddenIntent(pkg, userId)) {
+                    ok = setHidden(pkg, userId, true);
+                    forceStop(pkg, userId);
+                } else if (isHiddenNow(pkg, userId) || isFrozenNow(pkg, userId)) {
+                    ok = true;
+                } else {
+                    ok = setSuspended(pkg, userId, true, SUSPEND_CALLER);
+                    forceStop(pkg, userId);
+                }
+            } catch (Throwable t) {
+                ok = false;
+            } finally {
+                IN_FLIGHT.remove(key);
+            }
+            appendOps(reason, 1, ok ? 1 : 0, ok ? null : Collections.singletonList(key));
+        });
+    }
+
+    /**
      * 冻结一条：勾了「保留桌面图标（转暂停）」就用 suspend，否则保持原来的 disable-user。
      * 划卡/锁屏和列表必须同一种冻结方式，否则桌面图标会被停用摘掉。
      */
