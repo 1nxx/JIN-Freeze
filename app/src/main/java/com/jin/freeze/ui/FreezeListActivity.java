@@ -10,6 +10,9 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.LauncherActivityInfo;
+import android.content.pm.LauncherApps;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
@@ -16901,6 +16904,7 @@ public class FreezeListActivity extends BaseActivity {
                     throw new IOException("无法创建缓存目录");
                 }
                 writeDiagFile(new File(cache, "device_info.txt"), buildDiagDeviceInfo());
+                writeDiagFile(new File(cache, "theme_icon.txt"), buildDiagThemeIcon(cache));
                 writeDiagFile(new File(cache, "prefs.txt"), buildDiagPrefs());
                 writeDiagFile(new File(cache, "logcat_5min.txt"), collectDiagLogcat());
                 writeDiagFile(new File(cache, "last_pm.txt"), buildDiagLastPm());
@@ -16930,7 +16934,8 @@ public class FreezeListActivity extends BaseActivity {
                     return;
                 }
                 compactCard("诊断包已导出", f.getAbsolutePath()
-                                + "\n\n包含：设备与 ROM 信息、设置快照、最近 5 分钟 logcat"
+                                + "\n\n包含：设备与 ROM 信息、主题图标专项（桌面/主题包、"
+                                + "主题设置键、名单内示例图标 PNG）、设置快照、最近 5 分钟 logcat"
                                 + "（含 hook 专用 tag）、名单应用冻结状态、hook 配置真值、"
                                 + "LSPosed 作用域、隐藏应用真值、Shizuku/Dhizuku 通道、"
                                 + "最近 50 条操作流水（含隐藏操作）。"
@@ -17074,6 +17079,250 @@ public class FreezeListActivity extends BaseActivity {
             sb.append("读取失败: ").append(e).append('\n');
         }
         return sb.toString();
+    }
+
+    // ---- 诊断包：主题图标专项 ----
+
+    /**
+     * 主题图标专项：记录默认桌面、主题/图标包版本与主题相关 Settings 键，
+     * 并把名单内最多 6 个应用的「主题图标 / 系统图标」各导出一张 PNG。
+     * 用来判断其它 ROM 的主题图标能否通过 LauncherApps 取到。
+     */
+    private String buildDiagThemeIcon(File dir) {
+        StringBuilder sb = new StringBuilder();
+        PackageManager pm = getPackageManager();
+        sb.append("凚 主题图标诊断\n==========\n\n");
+        sb.append("用途: 判断其它 ROM 的主题图标能否被 LauncherApps 取到，便于适配。\n");
+        sb.append("取图方式:\n");
+        sb.append("  主题图标 = LauncherApps.getActivityList(pkg, user).getIcon(0)（密度传 0）\n");
+        sb.append("  系统图标 = PackageManager.getApplicationIcon(pkg)\n");
+        int mode = AppIconCache.getMode(this);
+        sb.append("当前设置 = ").append(ICON_THEME_MODE_NAMES[
+                mode >= 0 && mode < ICON_THEME_MODE_NAMES.length ? mode : 0]).append('\n');
+        sb.append("样例图标 = 名单内前 6 个应用，每个导出 theme / system 两张 PNG（192×192）\n\n");
+
+        sb.append("[默认桌面]\n");
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            ResolveInfo ri = pm.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+            if (ri != null && ri.activityInfo != null) {
+                String lp = ri.activityInfo.packageName;
+                sb.append("包名: ").append(lp).append('\n');
+                sb.append("入口: ").append(ri.activityInfo.name).append('\n');
+                try {
+                    PackageInfo pi = pm.getPackageInfo(lp, 0);
+                    long code = Build.VERSION.SDK_INT >= 28
+                            ? pi.getLongVersionCode() : pi.versionCode;
+                    sb.append("版本: ").append(pi.versionName)
+                            .append("（vc").append(code).append("）\n");
+                } catch (Throwable ignored) {
+                    sb.append("版本: 读取失败\n");
+                }
+            } else {
+                sb.append("无法解析默认桌面\n");
+            }
+        } catch (Throwable t) {
+            sb.append("读取失败: ").append(t).append('\n');
+        }
+
+        sb.append("\n[桌面 / 主题 / 图标包相关应用]\n");
+        try {
+            List<PackageInfo> all = pm.getInstalledPackages(0);
+            int n = 0;
+            for (PackageInfo pi : all) {
+                if (pi == null || pi.applicationInfo == null) {
+                    continue;
+                }
+                String p = pi.packageName == null
+                        ? "" : pi.packageName.toLowerCase(Locale.ROOT);
+                if (!(p.contains("launcher") || p.contains("theme") || p.contains("icon")
+                        || p.contains("wallpaper") || p.contains("overlay"))) {
+                    continue;
+                }
+                long code = Build.VERSION.SDK_INT >= 28
+                        ? pi.getLongVersionCode() : pi.versionCode;
+                sb.append(pi.packageName).append(" | ")
+                        .append(pi.applicationInfo.loadLabel(pm)).append(" | ")
+                        .append(pi.versionName).append("（vc").append(code).append("）\n");
+                if (++n >= 40) {
+                    sb.append("…（已截断，共 ").append(all.size()).append(" 个安装包）\n");
+                    break;
+                }
+            }
+            if (n == 0) {
+                sb.append("（没有匹配到桌面 / 主题 / 图标包）\n");
+            }
+        } catch (Throwable t) {
+            sb.append("读取安装包失败: ").append(t).append('\n');
+        }
+
+        sb.append("\n[主题相关设置键]\n");
+        diagSettingsBlock(sb, "system");
+        diagSettingsBlock(sb, "secure");
+        diagSettingsBlock(sb, "global");
+        sb.append("小米 / HyperOS 常用键:\n");
+        diagOneSetting(sb, "system", "customize_icon_init_time");
+        diagOneSetting(sb, "secure", "theme_customization_overlay_packages");
+        diagOneSetting(sb, "system", "theme_icon_pack");
+
+        sb.append("\n[示例应用图标]\n");
+        sb.append("文件命名: icon_<包名>_theme.png / icon_<包名>_system.png\n");
+        List<Item> snapshot;
+        try {
+            snapshot = new ArrayList<>(items);
+        } catch (Throwable t) {
+            snapshot = new ArrayList<>();
+        }
+        int limit = Math.min(6, snapshot.size());
+        if (limit == 0) {
+            sb.append("（名单为空，未导出图标）\n");
+        }
+        for (int i = 0; i < limit; i++) {
+            Item it = snapshot.get(i);
+            if (it == null || it.pkg == null) {
+                continue;
+            }
+            String pkg = packagePart(it.pkg);
+            String safe = it.pkg.replaceAll("[^a-zA-Z0-9._-]", "_");
+            Drawable theme = diagThemedIcon(pkg, it.userId);
+            Drawable system = null;
+            try {
+                system = pm.getApplicationIcon(pkg);
+            } catch (Throwable ignored) {
+            }
+            boolean wroteTheme = writeDiagIcon(dir, "icon_" + safe + "_theme.png", theme);
+            boolean wroteSystem = writeDiagIcon(dir, "icon_" + safe + "_system.png", system);
+            sb.append("- ").append(it.pkg).append(" | ")
+                    .append(it.label == null ? "" : it.label)
+                    .append(" | 主题图标: ").append(wroteTheme ? "已导出" : "取不到")
+                    .append(" | 系统图标: ").append(wroteSystem ? "已导出" : "取不到")
+                    .append('\n');
+        }
+        sb.append("\n适配建议: 把本文件与 icon_*.png 一起发回；如方便再附桌面图标截图和主题名称。\n");
+        return sb.toString();
+    }
+
+    /** 与 AppIconCache.themedIcon 相同的取图路径，单独取一份用于导出。 */
+    private Drawable diagThemedIcon(String pkg, int userId) {
+        try {
+            LauncherApps la = (LauncherApps) getSystemService(LAUNCHER_APPS_SERVICE);
+            if (la == null) {
+                return null;
+            }
+            android.os.UserHandle user;
+            if (userId == 0) {
+                user = android.os.Process.myUserHandle();
+            } else {
+                user = null;
+                try {
+                    java.lang.reflect.Method m =
+                            android.os.UserHandle.class.getMethod("of", int.class);
+                    user = (android.os.UserHandle) m.invoke(null, userId);
+                } catch (Throwable ignored) {
+                }
+                if (user == null) {
+                    return null;
+                }
+            }
+            List<LauncherActivityInfo> list = la.getActivityList(pkg, user);
+            if (list == null) {
+                return null;
+            }
+            for (LauncherActivityInfo info : list) {
+                if (info == null) {
+                    continue;
+                }
+                Drawable d = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                        ? info.getIcon(0)
+                        : info.getIcon(getResources().getDisplayMetrics().densityDpi);
+                if (d != null) {
+                    return d;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static boolean writeDiagIcon(File dir, String name, Drawable d) {
+        if (d == null) {
+            return false;
+        }
+        FileOutputStream out = null;
+        try {
+            Bitmap bmp = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            d.setBounds(0, 0, 192, 192);
+            d.draw(canvas);
+            out = new FileOutputStream(new File(dir, name));
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
+            bmp.recycle();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            try {
+                if (out != null) {
+                    out.close();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** 用 `settings list` 读全部键：不依赖 SDK 里被隐藏的 getAll，root/Shizuku 下都能读。 */
+    private void diagSettingsBlock(StringBuilder sb, String ns) {
+        try {
+            PrivShell.Result r = PrivShell.exec("settings list " + ns, 12);
+            if (r == null || r.out == null) {
+                sb.append(ns).append(": 无返回（可能没有 root/Shizuku 权限）\n");
+                return;
+            }
+            int n = 0;
+            for (String line : r.out.split("\\r?\\n")) {
+                int eq = line.indexOf('=');
+                if (eq <= 0) {
+                    continue;
+                }
+                String key = line.substring(0, eq);
+                String k = key.toLowerCase(Locale.ROOT);
+                if (!(k.contains("theme") || k.contains("icon") || k.contains("launcher")
+                        || k.contains("overlay") || k.contains("style"))) {
+                    continue;
+                }
+                String v = line.substring(eq + 1);
+                if (v.length() > 200) {
+                    v = v.substring(0, 200) + "…";
+                }
+                sb.append(ns).append('.').append(key).append(" = ").append(v).append('\n');
+                if (++n >= 40) {
+                    sb.append("…（该分区已截断）\n");
+                    break;
+                }
+            }
+            if (n == 0) {
+                sb.append(ns).append(": 没有匹配的主题 / 图标相关键\n");
+            }
+        } catch (Throwable t) {
+            sb.append(ns).append(": 读取失败 ").append(t).append('\n');
+        }
+    }
+
+    private void diagOneSetting(StringBuilder sb, String ns, String key) {
+        String v;
+        try {
+            if ("system".equals(ns)) {
+                v = Settings.System.getString(getContentResolver(), key);
+            } else if ("secure".equals(ns)) {
+                v = Settings.Secure.getString(getContentResolver(), key);
+            } else {
+                v = Settings.Global.getString(getContentResolver(), key);
+            }
+        } catch (Throwable t) {
+            v = "读取失败: " + t;
+        }
+        sb.append(ns).append('.').append(key).append(" = ")
+                .append(v == null ? "（未设置）" : v).append('\n');
     }
 
     // ---- 诊断包：新功能通道探测（Shizuku / Dhizuku / 隐藏） ----
@@ -17725,7 +17974,10 @@ public class FreezeListActivity extends BaseActivity {
                 + "6. hide_state.txt    隐藏通道（root/Shizuku-root/Dhizuku）、保护名单、\n"
                 + "                     hide_keys 账本逐条：系统隐藏位、用户意图、enabled/suspended\n"
                 + "7. freeze_actions.txt 最近 50 条手动冻结/解冻/暂停/隐藏流水（时间、通道、退出码、返回），\n"
-                + "                     附 hook 侧自动冻结流水（锁屏/划卡，每次批量 1 行汇总 + 失败明细）\n\n"
+                + "                     附 hook 侧自动冻结流水（锁屏/划卡，每次批量 1 行汇总 + 失败明细）\n"
+                + "8. theme_icon.txt    主题图标专项：默认桌面、主题/图标包版本、主题相关 Settings 键；\n"
+                + "                     名单内最多 6 个应用的 192×192 图标 PNG\n"
+                + "                     （icon_<包名>_theme.png / icon_<包名>_system.png）\n\n"
                 + "排查顺序建议：\n"
                 + "· 「没自动冻结」→ 先看 5 的配置文件/心跳/作用域，再看 3 的 JinLockFreeze/JinLite 命中行；\n"
                 + "· 「冻结了但不是暂停」→ 看 5 的 enabled设置/suspended，区分停用与暂停；\n"
@@ -17733,7 +17985,7 @@ public class FreezeListActivity extends BaseActivity {
                 + "· 「隐藏没生效 / 自己冒出来」→ 看 6 的通道可用性与账本真值（系统位 vs 用户意图）；\n"
                 + "· 「操作失败」→ 看 7 的通道与退出码，定位是哪个入口失败。\n\n"
                 + "不收集：账号、IMEI、手机号、通讯录权限；\n"
-                + "只导出名单内应用的状态，不含名单外的应用清单。\n"
+                + "只导出名单内应用的状态与最多 6 个图标样例，不含名单外的应用清单。\n"
                 + "适配只需要系统行为和报错，与个人隐私无关。\n";
     }
 
