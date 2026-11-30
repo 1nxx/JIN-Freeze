@@ -8841,29 +8841,6 @@ public class FreezeListActivity extends BaseActivity {
         }
     }
 
-    /**
-     * 设置里「刷新桌面图标」：暂停状态已经写进系统、桌面却没重绘（图标停在彩色）时，
-     * 让桌面冷启动一次并按系统真值重取，随后回到桌面就能看到图标变灰。
-     */
-    private void refreshDesktopIconsNow() {
-        if (!keepLauncherIcon) {
-            toast("当前是隐藏图标（默认冻结）：冻结会直接停用，不需要刷新");
-            return;
-        }
-        toast("正在刷新桌面图标…");
-        IO.execute(() -> {
-            String pkg = launcherPackage();
-            if (pkg == null) {
-                main.post(() -> toast("没找到桌面，无法刷新"));
-                return;
-            }
-            PrivShell.exec("am force-stop " + pkg, 15);
-            // 冷启动后主动拉回家，立刻按真值重绘（只杀不拉时，桌面要等下次回桌面才重载）
-            PrivShell.exec("am start -a android.intent.action.MAIN "
-                    + "-c android.intent.category.HOME", 12);
-        });
-    }
-
     private void migrateFrozenToSuspend() {
         if (working) {
             // 记成未完成，下次进页面由 ensureGrayIcons 自动接着切
@@ -11595,7 +11572,8 @@ public class FreezeListActivity extends BaseActivity {
         ias.addView(collapsibleHead(iconAdjustTitle, iconBody,
                 KEY_SETTINGS_ICON_COLLAPSED, null, null, R.drawable.ic_qp_grid));
         ias.addView(iconBody);
-        // 主题图标样式：点开选系统默认 / 当前主题图标，切换后立即重读图标
+        // 主题图标：单击进「系统默认 / 跟随系统 / 手动指定图标包」的选择框，
+        // 长按保留直接刷新的快捷方式（弹窗里也有「刷新图标」）
         final TextView themeIconEntry = new TextView(this);
         themeIconEntry.setText(themeIconEntryText());
         themeIconEntry.setTextSize(11);
@@ -11603,13 +11581,10 @@ public class FreezeListActivity extends BaseActivity {
         // 行距与「自定义壁纸」下面的「当前：未设置 / 将壁纸同步…」两行一致：
         // 这一行不加上下边距，下一行（冻结图标样式）自己带 4dp 上边距
         themeIconEntry.setPadding(0, 0, 0, 0);
-        // 点击直接刷新图标（换完主题图标后不用重新进设置）；长按才切换系统默认 / 当前主题图标
-        themeIconEntry.setOnClickListener(v -> {
+        themeIconEntry.setOnClickListener(v -> showIconThemeDialog());
+        themeIconEntry.setOnLongClickListener(v -> {
             reloadIconsAfterThemeChange();
             toast("图标已刷新");
-        });
-        themeIconEntry.setOnLongClickListener(v -> {
-            showIconThemeDialog();
             return true;
         });
         layoutThemeIconEntry = themeIconEntry;
@@ -11919,14 +11894,6 @@ public class FreezeListActivity extends BaseActivity {
         LinearLayout spBody = new LinearLayout(this);
         spBody.setOrientation(LinearLayout.VERTICAL);
         spBody.addView(layoutKeepIconEntry);
-        // 刷新桌面图标：暂停已写进系统、桌面却没重绘（图标停在彩色）时，点一下让桌面重取
-        TextView refreshIcons = new TextView(this);
-        refreshIcons.setText("· 图标未完全变化点击刷新");
-        refreshIcons.setTextSize(11);
-        refreshIcons.setTextColor(getColor(R.color.text_secondary));
-        refreshIcons.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
-        refreshIcons.setOnClickListener(v -> refreshDesktopIconsNow());
-        spBody.addView(refreshIcons);
         final LinearLayout spHead = collapsibleHead(spTitle, spBody,
                 KEY_SETTINGS_SP_COLLAPSED, null, () -> showSpecialModeHintDialog(spTitle),
                 R.drawable.ic_action_home);
@@ -12900,27 +12867,193 @@ public class FreezeListActivity extends BaseActivity {
         return text + "）";
     }
 
-    /** 「主题图标样式」这一行的文字：它本质是刷新入口，当前样式在长按弹窗里选。 */
+    /** 「主题图标」这一行：写出当前状态，点一下进来源选择框。 */
     private String themeIconEntryText() {
-        return "· 更换图标后点击刷新";
+        int mode = AppIconCache.getMode(this);
+        if (mode != AppIconCache.MODE_THEME) {
+            return "· 主题图标：系统默认";
+        }
+        String manual = AppIconCache.getIconPackOverride(this);
+        if (manual != null) {
+            return "· 主题图标：手动 · " + shortPack(manual);
+        }
+        return "· 主题图标：跟随系统";
     }
 
-    /** 主题图标样式：系统默认 / 当前主题图标；选完立即作废缓存并重载列表图标。 */
+    /** 图标包名字太长会把这行挤断，截一下。 */
+    private String shortPack(String pkg) {
+        String label = packLabel(pkg);
+        return label.length() > 12 ? label.substring(0, 12) + "…" : label;
+    }
+
+    /** 图标包显示名：优先应用名，取不到就原包名。 */
+    private String packLabel(String pkg) {
+        if (pkg == null || pkg.trim().isEmpty()) {
+            return "未设置";
+        }
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            return String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)));
+        } catch (Throwable t) {
+            return pkg;
+        }
+    }
+
+    /**
+     * 主题图标来源：系统默认 / 跟随系统图标包 / 手动指定图标包
+     * 行样式与「冻结图标样式」弹窗对齐：左侧示意图 + 主标题 + 小字副标题，选中项蓝色加粗。
+     */
     private void showIconThemeDialog() {
-        final int current = AppIconCache.getMode(this) == AppIconCache.MODE_THEME ? 1 : 0;
+        final boolean themeMode = AppIconCache.getMode(this) == AppIconCache.MODE_THEME;
+        final String override = AppIconCache.getIconPackOverride(this);
+        final String sysPack = AppIconCache.systemIconPackName(this);
+        final int current = !themeMode ? 0 : (override != null ? 2 : 1);
+        final String sysLabel = sysPack == null ? "系统未设置图标包" : packLabel(sysPack);
+        final boolean hasPacks = !AppIconCache.listIconPacks(this).isEmpty();
+        final String[] titles = {"系统默认", "跟随系统", "手动指定图标包"};
+        final String[] subs = {
+                "用应用自带的图标",
+                "读系统主题图标（" + sysLabel + "）",
+                override != null ? "当前：" + packLabel(override)
+                        : (hasPacks ? "从已装的图标包里挑一个" : "本机未安装图标包")
+        };
+        android.widget.BaseAdapter adapter = new android.widget.BaseAdapter() {
+            @Override
+            public int getCount() {
+                return titles.length;
+            }
+
+            @Override
+            public Object getItem(int position) {
+                return titles[position];
+            }
+
+            @Override
+            public long getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                LinearLayout row = new LinearLayout(FreezeListActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(Ui.dp(FreezeListActivity.this, 20), Ui.dp(FreezeListActivity.this, 10),
+                        Ui.dp(FreezeListActivity.this, 20), Ui.dp(FreezeListActivity.this, 10));
+
+                // 左侧单选圆点：选中实心蓝，未选灰色空心。不用图形标识，避免和文字对不上
+                SelectDotView dot = new SelectDotView(FreezeListActivity.this, position == current);
+                row.addView(dot, new LinearLayout.LayoutParams(
+                        Ui.dp(FreezeListActivity.this, 16), Ui.dp(FreezeListActivity.this, 16)));
+
+                LinearLayout texts = new LinearLayout(FreezeListActivity.this);
+                texts.setOrientation(LinearLayout.VERTICAL);
+                texts.addView(Ui.text(FreezeListActivity.this, titles[position], 13,
+                        position == current ? Ui.BLUE : Ui.TEXT_PRIMARY, position == current));
+                TextView sub = Ui.text(FreezeListActivity.this, subs[position], 11,
+                        Ui.TEXT_SECONDARY, false);
+                // 图标包名可能很长，副标题只留一行，尾部省略，别把弹窗撑高
+                sub.setSingleLine(true);
+                sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                slp.topMargin = Ui.dp(FreezeListActivity.this, 2);
+                texts.addView(sub, slp);
+
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                tlp.leftMargin = Ui.dp(FreezeListActivity.this, 12);
+                row.addView(texts, tlp);
+                return row;
+            }
+        };
         AlertDialog d = new AlertDialog.Builder(this)
-                .setTitle("主题图标样式")
-                .setSingleChoiceItems(ICON_THEME_MODE_NAMES, current, (dialog, which) -> {
-                    dialog.dismiss();
-                    // 即使选的是当前项也重载一次：换完主题后点一下就能手动刷新图标
-                    AppIconCache.setMode(this, which == 1
-                            ? AppIconCache.MODE_THEME : AppIconCache.MODE_SYSTEM);
-                    if (layoutThemeIconEntry != null) {
-                        layoutThemeIconEntry.setText(themeIconEntryText());
+                .setTitle("主题图标来源")
+                .setAdapter(adapter, (dialog, which) -> {
+                    // 手动指定要先挑包，留在二级列表里完成，这里只负责把模式切到主题
+                    if (which == 2) {
+                        dialog.dismiss();
+                        AppIconCache.setMode(this, AppIconCache.MODE_THEME);
+                        showIconPackPicker();
+                        return;
                     }
-                    reloadIconsAfterThemeChange();
+                    dialog.dismiss();
+                    if (which == 0) {
+                        AppIconCache.setIconPackOverride(this, null);
+                        AppIconCache.setMode(this, AppIconCache.MODE_SYSTEM);
+                    } else {
+                        AppIconCache.setIconPackOverride(this, null);
+                        AppIconCache.setMode(this, AppIconCache.MODE_THEME);
+                    }
+                    refreshAfterThemeChange();
                 })
-                .setNegativeButton("取消", null)
+                .setNeutralButton("刷新图标", (dialog, which) -> {
+                    reloadIconsAfterThemeChange();
+                    toast("图标已刷新");
+                })
+                .setNegativeButton("返回", null)
+                .create();
+        d.show();
+        Ui.roundAlertDialog(d);
+        applySettingsAlignment(d);
+        clampDialogAbovePanel(d);
+    }
+
+    /** 选完样式 / 图标包后：更新设置行文案 + 清缓存重载图标。 */
+    private void refreshAfterThemeChange() {
+        if (layoutThemeIconEntry != null) {
+            layoutThemeIconEntry.setText(themeIconEntryText());
+        }
+        reloadIconsAfterThemeChange();
+    }
+
+    /** 二级列表：跟随系统 + 已安装图标包。 */
+    private void showIconPackPicker() {
+        List<String[]> packs = AppIconCache.listIconPacks(this);
+        if (packs.isEmpty()) {
+            // 一句 toast 太容易错过，这里直接说清楚「图标包」是什么、为什么没有
+            AlertDialog e = new AlertDialog.Builder(this)
+                    .setTitle("没有可用的图标包")
+                    .setMessage("凚识别的是「图标包 APK」，不是图片，也不是桌面备份。"
+                            + "只有声明了标准主题接口（org.adw.launcher.THEMES 或 "
+                            + "com.gau.go.launcherex.theme）的应用才会出现在这里，"
+                            + "例如 Pure 图标包、各种 ADW 图标包。\n\n"
+                            + "当前设备没有检测到这类应用，系统里的主题图标包（icon_pack_name）也是空的，"
+                            + "所以没有可选项。装一个图标包后，回到这里就能选到它。")
+                    // 返回到上一级（主题图标来源），不是直接退回设置
+                    .setNegativeButton("返回", (d2, w2) -> showIconThemeDialog())
+                    .create();
+            e.show();
+            Ui.roundAlertDialog(e);
+            applySettingsAlignment(e);
+            return;
+        }
+        final List<String> names = new ArrayList<>();
+        final List<String> pkgs = new ArrayList<>();
+        names.add("跟随系统");
+        pkgs.add("");
+        for (String[] p : packs) {
+            names.add(p[1] + "（" + p[0] + "）");
+            pkgs.add(p[0]);
+        }
+        String cur = AppIconCache.getIconPackOverride(this);
+        int checked = 0;
+        for (int i = 1; i < pkgs.size(); i++) {
+            if (pkgs.get(i).equals(cur)) {
+                checked = i;
+                break;
+            }
+        }
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("选择图标包")
+                .setSingleChoiceItems(names.toArray(new String[0]), checked, (dialog, which) -> {
+                    dialog.dismiss();
+                    AppIconCache.setIconPackOverride(this, which == 0 ? null : pkgs.get(which));
+                    AppIconCache.setMode(this, AppIconCache.MODE_THEME);
+                    refreshAfterThemeChange();
+                })
+                // 返回到上一级（主题图标来源），不是直接退回设置
+                .setNegativeButton("返回", (d2, w2) -> showIconThemeDialog())
                 .create();
         d.show();
         Ui.roundAlertDialog(d);
@@ -13124,8 +13257,49 @@ public class FreezeListActivity extends BaseActivity {
         }
     }
 
-    /** 「关联应用」标题点开的说明卡片，样式与标签说明一致。 */
-    private void showPairHintDialog(TextView titleView) {
+    /** 弹窗里的单选圆点：选中实心蓝 + 白色内点，未选灰色空心。 */
+    private static class SelectDotView extends View {
+        private final boolean on;
+        private final int colorOn;
+        private final int colorOff;
+
+        SelectDotView(android.content.Context c, boolean on) {
+            super(c);
+            this.on = on;
+            this.colorOn = Ui.resolve(c, Ui.BLUE);
+            this.colorOff = Ui.resolve(c, Ui.TEXT_SECONDARY);
+            setAlpha(on ? 1f : 0.5f);
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas cv) {
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            float sw = Math.max(1f, w * 0.1f);
+            float cx = w / 2f;
+            float cy = h / 2f;
+            float r = Math.min(w, h) / 2f - sw / 2f;
+            android.graphics.Paint p = new android.graphics.Paint(
+                    android.graphics.Paint.ANTI_ALIAS_FLAG);
+            if (on) {
+                p.setStyle(android.graphics.Paint.Style.FILL);
+                p.setColor(colorOn);
+                cv.drawCircle(cx, cy, r, p);
+                p.setColor(0xFFFFFFFF);
+                cv.drawCircle(cx, cy, r * 0.38f, p);
+            } else {
+                p.setStyle(android.graphics.Paint.Style.STROKE);
+                p.setStrokeWidth(sw);
+                p.setColor(colorOff);
+                cv.drawCircle(cx, cy, r, p);
+            }
+        }
+    }
+
+    /** 「关联应用」标题点开的说明卡片，样式与标签说明一致。 */    private void showPairHintDialog(TextView titleView) {
         showHintCard("「关联应用」\n"
                 + "·启动主应用:后台解冻副应用；\n"
                 + "·冻结主应用:静默冻结副应用；\n"
@@ -17094,11 +17268,31 @@ public class FreezeListActivity extends BaseActivity {
         sb.append("凚 主题图标诊断\n==========\n\n");
         sb.append("用途: 判断其它 ROM 的主题图标能否被 LauncherApps 取到，便于适配。\n");
         sb.append("取图方式:\n");
-        sb.append("  主题图标 = LauncherApps.getActivityList(pkg, user).getIcon(0)（密度传 0）\n");
+        sb.append("  主题图标 = ① 系统图标包资源（icon_pack_name 的 appfilter.xml / allApps.xml）→\n");
+        sb.append("             ② ColorOS UxIcon 缓存（/data/oplus/uxicons/{pkg}/）→\n");
+        sb.append("             ③ 回落 LauncherApps.getActivityList(pkg, user).getIcon(0)\n");
         sb.append("  系统图标 = PackageManager.getApplicationIcon(pkg)\n");
         int mode = AppIconCache.getMode(this);
         sb.append("当前设置 = ").append(ICON_THEME_MODE_NAMES[
                 mode >= 0 && mode < ICON_THEME_MODE_NAMES.length ? mode : 0]).append('\n');
+        String sysPack = AppIconCache.systemIconPackName(this);
+        String manualPack = AppIconCache.getIconPackOverride(this);
+        String activePack = AppIconCache.activeIconPack(this);
+        sb.append("系统图标包（icon_pack_name） = ")
+                .append(sysPack == null ? "（未设置）" : sysPack).append('\n');
+        sb.append("手动指定图标包 = ")
+                .append(manualPack == null ? "（未指定，跟随系统）" : manualPack).append('\n');
+        sb.append("实际生效图标包 = ")
+                .append(activePack == null ? "（无，走 LauncherApps / UxIcon）" : activePack).append('\n');
+        sb.append("[已装图标包（ADW / GO action 枚举）]\n");
+        List<String[]> iconPacks = AppIconCache.listIconPacks(this);
+        if (iconPacks.isEmpty()) {
+            sb.append("  （未枚举到；若系统已设图标包仍生效，说明该包没声明 THEMES action）\n");
+        } else {
+            for (String[] ip : iconPacks) {
+                sb.append("  ").append(ip[0]).append(" | ").append(ip[1]).append('\n');
+            }
+        }
         sb.append("样例图标 = 名单内前 6 个应用，每个导出 theme / system 两张 PNG（192×192）\n\n");
 
         sb.append("[默认桌面]\n");
@@ -17177,6 +17371,8 @@ public class FreezeListActivity extends BaseActivity {
         if (limit == 0) {
             sb.append("（名单为空，未导出图标）\n");
         }
+        // 每个样例包单独采集一段解析日志，覆盖全部 6 个包（不再只采 QQ 一个）
+        StringBuilder allDiag = new StringBuilder();
         for (int i = 0; i < limit; i++) {
             Item it = snapshot.get(i);
             if (it == null || it.pkg == null) {
@@ -17184,7 +17380,21 @@ public class FreezeListActivity extends BaseActivity {
             }
             String pkg = packagePart(it.pkg);
             String safe = it.pkg.replaceAll("[^a-zA-Z0-9._-]", "_");
-            Drawable theme = diagThemedIcon(pkg, it.userId);
+            // 每个包独立 startDiag / takeDiagLog
+            AppIconCache.startDiag();
+            Drawable theme = AppIconCache.loadThemed(this, pkg);
+            if (theme == null) {
+                theme = diagThemedIcon(pkg, it.userId);
+            }
+            String one = AppIconCache.takeDiagLog();
+            allDiag.append("【").append(pkg).append(" ").append(it.label == null ? "" : it.label).append("】\n");
+            if (one == null || one.trim().isEmpty()) {
+                allDiag.append("  （本包未产生解析日志）\n");
+            } else {
+                allDiag.append(one);
+            }
+            allDiag.append("  UxIcon 缓存目录:\n")
+                    .append(AppIconCache.uxIconDirDiag(pkg));
             Drawable system = null;
             try {
                 system = pm.getApplicationIcon(pkg);
@@ -17197,6 +17407,55 @@ public class FreezeListActivity extends BaseActivity {
                     .append(" | 主题图标: ").append(wroteTheme ? "已导出" : "取不到")
                     .append(" | 系统图标: ").append(wroteSystem ? "已导出" : "取不到")
                     .append('\n');
+        }
+        // 常见应用抽查：名单里恰好都是冷门包时，用来证明解析链本身没问题
+        sb.append("\n[常见应用主题图标抽查]\n");
+        sb.append("文件命名: common_<包名>_theme.png / common_<包名>_system.png\n");
+        String[][] common = {
+                {"com.tencent.mm", "微信"},
+                {"com.eg.android.AlipayGphone", "支付宝"},
+                {"com.taobao.taobao", "淘宝"},
+                {"com.jingdong.app.mall", "京东"},
+                {"com.dianping.v1", "大众点评"},
+                {"com.sankuai.meituan", "美团"},
+                {"com.xingin.xhs", "小红书"}
+        };
+        int commonHit = 0;
+        for (String[] cp : common) {
+            String cpkg = cp[0];
+            try {
+                pm.getPackageInfo(cpkg, 0);
+            } catch (Throwable notInstalled) {
+                continue;
+            }
+            commonHit++;
+            AppIconCache.startDiag();
+            Drawable ctheme = AppIconCache.loadThemed(this, cpkg);
+            String cdiag = AppIconCache.takeDiagLog();
+            Drawable csystem = null;
+            try {
+                csystem = pm.getApplicationIcon(cpkg);
+            } catch (Throwable ignored) {
+            }
+            boolean wt = writeDiagIcon(dir, "common_" + cpkg + "_theme.png", ctheme);
+            boolean ws = writeDiagIcon(dir, "common_" + cpkg + "_system.png", csystem);
+            sb.append("- ").append(cpkg).append(" | ").append(cp[1])
+                    .append(" | 主题图标: ").append(wt ? "已导出" : "取不到")
+                    .append(" | 系统图标: ").append(ws ? "已导出" : "取不到")
+                    .append('\n');
+            if (cdiag != null && !cdiag.trim().isEmpty()) {
+                sb.append(cdiag);
+            }
+        }
+        if (commonHit == 0) {
+            sb.append("（这些常见应用都没有安装）\n");
+        }
+
+        sb.append("\n[图标包 / UxIcon 解析日志（逐包）]\n");
+        if (allDiag.length() == 0) {
+            sb.append("（本版未启用诊断日志 / 名单为空）\n");
+        } else {
+            sb.append(allDiag);
         }
         sb.append("\n适配建议: 把本文件与 icon_*.png 一起发回；如方便再附桌面图标截图和主题名称。\n");
         return sb.toString();
@@ -18395,6 +18654,47 @@ public class FreezeListActivity extends BaseActivity {
         lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         lp.y = Math.max(0, screenH + statusInset - (limit - Ui.dp(this, 8)));
         w.setAttributes(lp);
+    }
+
+    /**
+     * 显示后的兜底夹紧：用真实窗口几何（decorView 的实际高度与屏幕坐标）把底边压回
+     * 半屏面板上沿之上。applyPanelBottomLimit 走的是 lp.height，遇到 WRAP_CONTENT
+     * 或状态栏 inset 有出入时会差一截，这里再量一遍，差多少就往上推多少。
+     */
+    private void clampDialogAbovePanel(final android.app.Dialog d) {
+        if (!panelMode || d == null || d.getWindow() == null) {
+            return;
+        }
+        final android.view.Window w = d.getWindow();
+        final View decor = w.getDecorView();
+        if (decor == null) {
+            return;
+        }
+        Runnable clamp = new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                int limit = openBottomLimitPx();
+                if (limit <= 0) {
+                    return;
+                }
+                int[] loc = new int[2];
+                decor.getLocationOnScreen(loc);
+                int bottom = loc[1] + decor.getHeight();
+                int over = bottom - (limit - Ui.dp(FreezeListActivity.this, 8));
+                if (over <= 0) {
+                    return;
+                }
+                android.view.WindowManager.LayoutParams lp = w.getAttributes();
+                lp.y += over;
+                w.setAttributes(lp);
+            }
+        };
+        decor.post(clamp);
+        // 窗口动画结束前改位置可能不生效，等一两帧之后再量一次
+        decor.postDelayed(clamp, 200);
     }
 
     /**

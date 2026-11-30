@@ -4,17 +4,25 @@ import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
+import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Process;
+import android.provider.Settings;
 import android.util.LruCache;
+
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserFactory;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -39,6 +47,8 @@ public final class AppIconCache {
     private static final String PREFS_THEME = "jin_icon_theme";
     private static final String KEY_THEME_SIG = "signature";
     private static final String KEY_MODE = "mode";
+    /** 用户手动指定的图标包；空串 = 跟随系统 icon_pack_name（对齐冰箱的「手动选图标包」）。 */
+    private static final String KEY_ICON_PACK = "icon_pack_override";
     /** 取图来源：0 = 系统默认（APK 自带图标），1 = 当前主题图标（启动器实际显示的图标）。 */
     public static final int MODE_SYSTEM = 0;
     public static final int MODE_THEME = 1;
@@ -161,8 +171,10 @@ public final class AppIconCache {
         }
         try {
             // 主题模式：只有 LauncherApps 这条通道带主题图标，取不到再退回应用自身图标；
-            // 系统默认模式：直接用 APK 里的图标，不去启动器取图
-            Drawable d = mode == MODE_THEME ? themedIcon(c, pkg) : null;
+            // 系统默认模式：直接从 APK 资源取图，绕开 loadIcon（ColorOS 血统的 ROM 会在
+            // loadIcon 链路上挂 OplusUXIconLoader，把返回值换成桌面图标包的主题图标，
+            // 那样「系统默认」和「跟随系统」就完全一样了）
+            Drawable d = mode == MODE_THEME ? themedIcon(c, pkg) : apkOwnIcon(c, ai);
             if (d == null) {
                 d = ai.loadIcon(c.getPackageManager());
             }
@@ -183,12 +195,480 @@ public final class AppIconCache {
         }
     }
 
+    /** 供诊断导出：与列表同一套主题图标逻辑（图标包优先，其次启动器）。 */
+    public static Drawable loadThemed(Context c, String pkg) {
+        if (c == null || pkg == null) {
+            return null;
+        }
+        ensureThemeSignature(c);
+        return themedIcon(c, pkg);
+    }
+
+    /**
+     * APK 自带图标：直接从应用自己的资源里解码，绕开 PackageManager.loadIcon。
+     * ColorOS / Oplus 在 loadIcon 链路上挂了 OplusUXIconLoader，返回值会被替换成
+     * 桌面图标包的主题图标；只有走资源才拿得到 APK 里真正打包的那张图。
+     * 取不到返回 null，由调用方回落 loadIcon。
+     */
+    private static Drawable apkOwnIcon(Context c, ApplicationInfo ai) {
+        if (c == null || ai == null) {
+            return null;
+        }
+        int id = ai.icon != 0 ? ai.icon : ai.logo;
+        if (id == 0) {
+            return null;
+        }
+        try {
+            android.content.res.Resources res =
+                    c.getPackageManager().getResourcesForApplication(ai);
+            return res.getDrawable(id, null);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 主题图标：先读系统当前图标包（ColorOS / 一加的 icon_pack_name），
+     * 直接从图标包资源里取图；取不到再走 LauncherApps。
+     */
+    private static Drawable themedIcon(Context c, String pkg) {
+        Drawable pack = iconPackIcon(c, pkg);
+        if (pack != null) {
+            return pack;
+        }
+        // 图标包 appfilter 未命中：再试 ColorOS / Oplus UxIcon 落盘缓存
+        Drawable ux = uxIconDrawable(c, pkg);
+        if (ux != null) {
+            return ux;
+        }
+        return launcherThemedIcon(c, pkg);
+    }
+
+    /**
+     * ColorOS / Oplus UxIcon：桌面会把「渲染过的主题图标」落盘到
+     * /data/oplus/uxicons/{pkg}/，该目录 0777 且 SELinux 对 appdomain 全开，
+     * 普通 App 可直接读。用来补齐图标包 appfilter 未收录的应用。
+     * 取不到返回 null，由调用方继续回落 LauncherApps / 系统图标。
+     */
+    private static Drawable uxIconDrawable(Context c, String pkg) {
+        if (pkg == null) {
+            return null;
+        }
+        String[] roots = {"/data/oplus/uxicons", "/data/oppo/uxicons"};
+        for (String root : roots) {
+            File dir = new File(root, pkg);
+            File[] files = dir.listFiles();
+            if (files == null || files.length == 0) {
+                continue;
+            }
+            // 用户自定义图标（choose/ 子目录）优先
+            File pick = pickFullIcon(new File(dir, "choose").listFiles());
+            if (pick == null) {
+                pick = pickFullIcon(files);
+            }
+            if (pick != null) {
+                try {
+                    Bitmap bmp = android.graphics.BitmapFactory.decodeFile(pick.getAbsolutePath());
+                    if (bmp != null) {
+                        diag("  → UxIcon 命中: " + pick.getAbsolutePath());
+                        return new BitmapDrawable(c.getResources(), bmp);
+                    }
+                } catch (Throwable t) {
+                    diag("  → UxIcon 读取失败: " + t);
+                }
+            }
+            // 没有完整图标：尝试 recfg(前景) + recbg(背景) 合成
+            Drawable layered = composeUxLayers(c, files);
+            if (layered != null) {
+                return layered;
+            }
+        }
+        return null;
+    }
+
+    /** 从文件列表挑一张「完整彩色图标」：排除分层/遮罩文件，取体积最大者。 */
+    private static File pickFullIcon(File[] files) {
+        File best = null;
+        if (files == null) {
+            return null;
+        }
+        for (File f : files) {
+            if (f == null || !f.isFile()) {
+                continue;
+            }
+            String n = f.getName().toLowerCase(java.util.Locale.ROOT);
+            if (!n.endsWith(".png")) {
+                continue;
+            }
+            // 这些是分层 / 遮罩 / 多尺寸变体，不是可直接显示的完整图标
+            if (n.contains("monochrome") || n.startsWith("recfg")
+                    || n.startsWith("recbg") || n.startsWith("rec_night")
+                    || n.startsWith("dialer_") || n.contains("game_app")
+                    || n.contains("_1x2") || n.contains("_2x1") || n.contains("_2x2")) {
+                continue;
+            }
+            if (best == null || f.length() > best.length()) {
+                best = f;
+            }
+        }
+        return best;
+    }
+
+    /** recfg(前景) + recbg(背景) 合成成一张图标。 */
+    private static Drawable composeUxLayers(Context c, File[] files) {
+        File fg = null, bg = null;
+        if (files != null) {
+            for (File f : files) {
+                if (f == null || !f.isFile()) {
+                    continue;
+                }
+                String n = f.getName().toLowerCase(java.util.Locale.ROOT);
+                if (n.startsWith("recfg") && n.endsWith(".png") && fg == null) {
+                    fg = f;
+                } else if (n.startsWith("recbg") && n.endsWith(".png") && bg == null) {
+                    bg = f;
+                }
+            }
+        }
+        if (fg == null) {
+            return null;
+        }
+        try {
+            Bitmap back = bg == null ? null
+                    : android.graphics.BitmapFactory.decodeFile(bg.getAbsolutePath());
+            Bitmap front = android.graphics.BitmapFactory.decodeFile(fg.getAbsolutePath());
+            if (front == null) {
+                return null;
+            }
+            int size = Math.max(back == null ? 0 : back.getWidth(), front.getWidth());
+            Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(out);
+            if (back != null) {
+                cv.drawBitmap(back, 0, 0, null);
+            }
+            cv.drawBitmap(front, 0, 0, null);
+            diag("  → UxIcon 分层合成: " + fg.getAbsolutePath()
+                    + (bg == null ? "" : " + " + bg.getAbsolutePath()));
+            return new BitmapDrawable(c.getResources(), out);
+        } catch (Throwable t) {
+            diag("  → UxIcon 分层合成失败: " + t);
+            return null;
+        }
+    }
+
+    /** 诊断用：列出某包在 ColorOS UxIcon 缓存目录里的全部文件（文件名 + 大小）。 */
+    public static String uxIconDirDiag(String pkg) {
+        StringBuilder sb = new StringBuilder();
+        if (pkg == null) {
+            return "（包名空）\n";
+        }
+        String[] roots = {"/data/oplus/uxicons", "/data/oppo/uxicons"};
+        boolean any = false;
+        for (String root : roots) {
+            File dir = new File(root, pkg);
+            File[] files = dir.listFiles();
+            if (files == null || files.length == 0) {
+                continue;
+            }
+            any = true;
+            sb.append("  ").append(dir.getAbsolutePath()).append(" :\n");
+            for (File f : files) {
+                if (f == null) {
+                    continue;
+                }
+                sb.append("    ").append(f.isDirectory() ? "[D] " : "    ")
+                        .append(f.getName()).append("  ").append(f.length()).append("B\n");
+            }
+        }
+        if (!any) {
+            sb.append("  （UxIcon 缓存目录不存在或不可读）\n");
+        }
+        return sb.toString();
+    }
+
+    /** ColorOS / Oplus：系统设置里当前选中的第三方图标包包名。 */
+    private static String systemIconPack(Context c) {
+        try {
+            String p = Settings.System.getString(c.getContentResolver(), "icon_pack_name");
+            if (p == null) {
+                return null;
+            }
+            p = p.trim();
+            return p.isEmpty() ? null : p;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 用户手动指定的图标包；null 表示跟随系统 icon_pack_name。 */
+    public static String getIconPackOverride(Context c) {
+        if (c == null) {
+            return null;
+        }
+        try {
+            String p = c.getSharedPreferences(PREFS_THEME, Context.MODE_PRIVATE)
+                    .getString(KEY_ICON_PACK, null);
+            if (p == null) {
+                return null;
+            }
+            p = p.trim();
+            return p.isEmpty() ? null : p;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 手动指定图标包（传 null 恢复跟随系统）：重置 appfilter 解析结果并作废图标缓存。 */
+    public static void setIconPackOverride(Context c, String pack) {
+        if (c == null) {
+            return;
+        }
+        String v = pack == null ? "" : pack.trim();
+        c.getSharedPreferences(PREFS_THEME, Context.MODE_PRIVATE)
+                .edit().putString(KEY_ICON_PACK, v).apply();
+        packMapPkg = null;
+        packMap = null;
+        themeChecked = false;
+        clear(c);
+    }
+
+    /** 当前生效的图标包：手动指定优先，否则读系统 icon_pack_name。 */
+    public static String activeIconPack(Context c) {
+        String o = getIconPackOverride(c);
+        return o != null ? o : systemIconPack(c);
+    }
+
+    /** 系统设置里的图标包（不受手动指定影响），供设置页与诊断展示。 */
+    public static String systemIconPackName(Context c) {
+        return systemIconPack(c);
+    }
+
+    /**
+     * 枚举已安装图标包（ADW / GO 两种标准 action，与冰箱 B0/v 的做法一致），
+     * 返回 {包名, 显示名}。仅用于给用户手选，取不到不影响跟随系统。
+     */
+    public static List<String[]> listIconPacks(Context c) {
+        List<String[]> out = new java.util.ArrayList<>();
+        if (c == null) {
+            return out;
+        }
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        android.content.pm.PackageManager pm = c.getPackageManager();
+        String[] actions = {"org.adw.launcher.THEMES", "com.gau.go.launcherex.theme"};
+        for (String action : actions) {
+            try {
+                List<android.content.pm.ResolveInfo> list =
+                        pm.queryIntentActivities(new android.content.Intent(action), 0);
+                if (list == null) {
+                    continue;
+                }
+                for (android.content.pm.ResolveInfo ri : list) {
+                    if (ri == null || ri.activityInfo == null) {
+                        continue;
+                    }
+                    String p = ri.activityInfo.packageName;
+                    if (p == null || p.equals(c.getPackageName()) || !seen.add(p)) {
+                        continue;
+                    }
+                    String label;
+                    try {
+                        label = String.valueOf(ri.loadLabel(pm));
+                    } catch (Throwable t) {
+                        label = p;
+                    }
+                    out.add(new String[]{p, label});
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
+    }
+
+    private static Drawable iconPackIcon(Context c, String pkg) {
+        String pack = activeIconPack(c);
+        diag("iconPackIcon pkg=" + pkg + " icon_pack_name=" + pack);
+        if (pack == null || pack.equals(c.getPackageName())) {
+            diag("  → 跳过（图标包未设置或自身）");
+            return null;
+        }
+        try {
+            Context pc = c.createPackageContext(pack, Context.CONTEXT_IGNORE_SECURITY);
+            diag("  → createPackageContext OK: " + pc);
+            ensurePackMap(pc, pack);
+            Map<String, String> map = packMap;
+            String name = map == null ? null : map.get(pkg);
+            if (name == null) {
+                // 兜底：图标包里常用「包名把点换成下划线」命名
+                name = pkg.replace('.', '_');
+                diag("  → map 未命中，兜底 name=" + name);
+            } else {
+                diag("  → map 命中 name=" + name);
+            }
+            Resources r = pc.getResources();
+            int id = packDrawableId(r, pack, name);
+            diag("  → drawableId=" + id);
+            if (id == 0) {
+                return null;
+            }
+            return r.getDrawable(id, c.getTheme());
+        } catch (Throwable t) {
+            diag("  → createPackageContext 失败: " + t);
+            return null;
+        }
+    }
+
+    private static volatile String packMapPkg;
+    private static volatile Map<String, String> packMap;
+    /** 诊断日志：diagnostics 调用时重置，图标包解析关键步骤往里 append。 */
+    private static volatile StringBuilder diagLog = new StringBuilder();
+
+    /** 诊断包导出前先调这个，再跑 loadThemed / systemDrawable，完事后用 {@link #takeDiagLog} 取。 */
+    public static void startDiag() {
+        diagLog = new StringBuilder();
+    }
+
+    public static String takeDiagLog() {
+        StringBuilder sb = diagLog;
+        diagLog = new StringBuilder();
+        return sb.toString();
+    }
+
+    private static void diag(String msg) {
+        StringBuilder sb = diagLog;
+        if (sb == null) {
+            return;
+        }
+        sb.append(msg).append('\n');
+    }
+
+    /** 解析图标包的 appfilter.xml（标准图标包）与 allApps.xml（OPPO 图标包）。 */
+    private static synchronized void ensurePackMap(Context pc, String pack) {
+        if (pack.equals(packMapPkg) && packMap != null) {
+            diag("ensurePackMap skip (cached) pack=" + pack + " size=" + packMap.size());
+            return;
+        }
+        diag("ensurePackMap begin pack=" + pack);
+        Map<String, String> map = new HashMap<>();
+        Resources r = pc.getResources();
+        loadAppFilter(r, pack, map);
+        loadOppoAllApps(pc, r, pack, map);
+        diag("ensurePackMap done size=" + map.size());
+        packMap = map;
+        packMapPkg = pack;
+    }
+
+    private static void loadAppFilter(Resources r, String pack, Map<String, String> map) {
+        try {
+            int xml = r.getIdentifier("appfilter", "xml", pack);
+            diag("  appfilter.xml id=" + xml);
+            if (xml == 0) {
+                return;
+            }
+            android.content.res.XmlResourceParser xp = r.getXml(xml);
+            int ev;
+            int n = 0;
+            while ((ev = xp.next()) != XmlPullParser.END_DOCUMENT) {
+                if (ev != XmlPullParser.START_TAG || !"item".equals(xp.getName())) {
+                    continue;
+                }
+                String comp = xp.getAttributeValue(null, "component");
+                String drawable = xp.getAttributeValue(null, "drawable");
+                String p = componentPackage(comp);
+                if (p != null && drawable != null && !map.containsKey(p)) {
+                    map.put(p, drawable);
+                    n++;
+                }
+            }
+            xp.close();
+            diag("  appfilter.xml 解析 " + n + " 条");
+        } catch (Throwable t) {
+            diag("  appfilter.xml 异常: " + t);
+        }
+    }
+
+    /** ComponentInfo{com.foo/com.foo.Main} → com.foo */
+    private static String componentPackage(String comp) {
+        if (comp == null) {
+            return null;
+        }
+        int open = comp.indexOf('{');
+        int slash = comp.indexOf('/', open + 1);
+        if (open < 0 || slash <= open) {
+            return null;
+        }
+        String p = comp.substring(open + 1, slash).trim();
+        return p.isEmpty() ? null : p;
+    }
+
+    private static void loadOppoAllApps(Context pc, Resources r, String pack,
+                                        Map<String, String> map) {
+        InputStream in = null;
+        String source = null;
+        try {
+            int raw = r.getIdentifier("allApps", "raw", pack);
+            if (raw != 0) {
+                in = r.openRawResource(raw);
+                source = "res/raw/allApps.xml";
+            } else {
+                in = pc.getAssets().open("allApps.xml");
+                source = "assets/allApps.xml";
+            }
+            diag("  allApps.xml 来源=" + source);
+            XmlPullParser xp = XmlPullParserFactory.newInstance().newPullParser();
+            xp.setInput(in, "UTF-8");
+            int ev;
+            int n = 0;
+            while ((ev = xp.next()) != XmlPullParser.END_DOCUMENT) {
+                if (ev != XmlPullParser.START_TAG || !"icon".equals(xp.getName())) {
+                    continue;
+                }
+                String name = xp.getAttributeValue(null, "name");
+                String p = xp.getAttributeValue(null, "package");
+                if (name == null || p == null) {
+                    continue;
+                }
+                if (name.toLowerCase().endsWith(".png")) {
+                    name = name.substring(0, name.length() - 4);
+                }
+                if (!map.containsKey(p)) {
+                    map.put(p, name);
+                    n++;
+                }
+            }
+            diag("  allApps.xml 解析 " + n + " 条");
+        } catch (Throwable t) {
+            diag("  allApps.xml 异常 (" + source + "): " + t);
+        } finally {
+            try {
+                if (in != null) {
+                    in.close();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static int packDrawableId(Resources r, String pack, String name) {
+        int id = r.getIdentifier(name, "drawable", pack);
+        if (id == 0) {
+            id = r.getIdentifier(name, "mipmap", pack);
+        }
+        if (id == 0) {
+            String safe = name.replaceAll("[^a-zA-Z0-9_]", "_");
+            id = r.getIdentifier(safe, "drawable", pack);
+            if (id == 0) {
+                id = r.getIdentifier(safe, "mipmap", pack);
+            }
+        }
+        return id;
+    }
+
     /**
      * 从 LauncherApps 取「启动器实际显示的图标」。
      * 关键点：密度必须传 0。MIUI/HyperOS 的主题图标是按固定密度打包的，
      * 指定了具体 dpi 时系统会走普通资源、把主题图标丢掉；传 0 才回落到主题图标。
      */
-    private static Drawable themedIcon(Context c, String pkg) {
+    private static Drawable launcherThemedIcon(Context c, String pkg) {
         try {
             LauncherApps la = (LauncherApps) c.getSystemService(Context.LAUNCHER_APPS_SERVICE);
             if (la == null) {
@@ -243,16 +723,24 @@ public final class AppIconCache {
 
     /**
      * 当前主题图标包的特征值：换主题/换图标包后这些值会变。
-     * 只取小米相关的三个键，读不到就当空串，不影响其它 ROM。
+     * 小米取主题相关三键；ColorOS / Oplus 取图标包、图标形状与 UxIcon 版本。
+     * 读不到就返回空串，不影响其它 ROM。
      */
     private static String themeSignature(Context c) {
         try {
             android.content.ContentResolver cr = c.getContentResolver();
-            String a = android.provider.Settings.System.getString(cr, "customize_icon_init_time");
-            String b = android.provider.Settings.Secure.getString(
+            String a = Settings.System.getString(cr, "customize_icon_init_time");
+            String b = Settings.Secure.getString(
                     cr, "theme_customization_overlay_packages");
-            String d = android.provider.Settings.System.getString(cr, "theme_icon_pack");
-            return String.valueOf(a) + "|" + String.valueOf(b) + "|" + String.valueOf(d);
+            String d = Settings.System.getString(cr, "theme_icon_pack");
+            String e = Settings.System.getString(cr, "icon_pack_name");
+            String f = Settings.Secure.getString(cr, "com.oplus.icons.icon_config");
+            String g = Settings.Global.getString(cr, "uxicon.config_version");
+            // 手动指定的图标包也算进签名：换包后必须作废旧缓存
+            String ov = getIconPackOverride(c);
+            return String.valueOf(a) + "|" + String.valueOf(b) + "|" + String.valueOf(d)
+                    + "|" + String.valueOf(e) + "|" + String.valueOf(ov) + "|"
+                    + String.valueOf(f) + "|" + String.valueOf(g);
         } catch (Throwable ignored) {
             return "";
         }
