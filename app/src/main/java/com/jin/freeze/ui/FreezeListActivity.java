@@ -178,6 +178,12 @@ public class FreezeListActivity extends BaseActivity {
     private static final String KEY_ICON_DP = "grid_icon_dp";
     private static final String KEY_ICON_MANUAL = "grid_icon_manual";
     private static final String KEY_SHOW_NAME = "grid_show_name";
+    /** 列表顶部显示最近打开过的应用图标：总开关 + 各标签各自一份最近打开顺序（换行分隔的实例键）。 */
+    private static final String KEY_RECENT_ICONS = "recent_icons_on";
+    /** 前缀 + 标签 id 即一条偏好，例如 recent_open_tab_user、recent_open_tab_system。 */
+    private static final String KEY_RECENT_OPEN = "recent_open_tab_";
+    /** 最近打开最多记 8 个（列数上限 8）；实际显示个数按当前列数截取。 */
+    private static final int RECENT_ICONS_MAX = 8;
     /** 长按空白处手势总开关：关闭后长按不再起手势，且相关设置项整体隐藏。 */
     private static final String KEY_GESTURE_ENABLED = "gesture_enabled";
     /** 长按空白后上滑（半屏进全屏）/ 下滑（全屏回半屏）的触发距离（dp）。 */
@@ -406,6 +412,35 @@ public class FreezeListActivity extends BaseActivity {
     private int iconDp = 52;
     private boolean iconManual;
     private boolean showName = true;
+    /** 列表顶部显示最近打开过的应用图标：开关；最近顺序按标签分别存 recentByTab。 */
+    private boolean showRecentIcons;
+    private final java.util.Map<String, java.util.List<String>> recentByTab = new java.util.HashMap<>();
+    /**
+     * 从「最近图标」点开应用时记住列表锚点：返回后按这个应用的新位置滚回去，
+     * 标签、搜索词和滚动位置都保持点击前的状态。
+     */
+    private String pendingAnchorPkg;
+    private int pendingAnchorOffset;
+    private String pendingAnchorTab;
+    /** 锚点索引（不含表头）：名单变动导致按包名找不到时按它兜底。 */
+    private int pendingAnchorPos = -1;
+    /**
+     * 这次锚点还没落到位。只有 true 才需要恢复——恢复成功立刻置 false，
+     * 否则之后每一次刷新（解冻、搜索、切回前台）都会把列表抢回旧位置。
+     */
+    private boolean anchorPending;
+    /** 锚点建立时刻：防止同一次触摸的后续事件立刻把锚点清掉。 */
+    private long anchorSetAt;
+    /** 本次锚点是从磁盘读回来的（窗口重建），恢复一次后就把磁盘那份清掉。 */
+    private boolean anchorFromDisk;
+    /** 锚点落盘，窗口被系统回收重建后也能恢复标签与位置。 */
+    private static final String KEY_ANCHOR_PKG = "recent_anchor_pkg";
+    private static final String KEY_ANCHOR_OFF = "recent_anchor_off";
+    private static final String KEY_ANCHOR_TAB = "recent_anchor_tab";
+    private static final String KEY_ANCHOR_POS = "recent_anchor_pos";
+    private static final String KEY_ANCHOR_AT = "recent_anchor_at";
+    /** 半小时内回来都算「同一轮点开」：点开微信聊二十分钟再回来，位置也得在。 */
+    private static final long ANCHOR_TTL_MS = 30 * 60 * 1000L;
     /** 半屏「快捷移除图标」：图标右上角常驻红色减号，点标记即移出名单。 */
     private boolean quickRemove;
     private int fabDx;
@@ -1233,6 +1268,19 @@ public class FreezeListActivity extends BaseActivity {
         gestureEdgeRightDp = clampEdgeDp(
                 prefs().getInt(KEY_GESTURE_EDGE_RIGHT, GESTURE_EDGE_DP_DEFAULT));
         showName = prefs().getBoolean(lk(KEY_SHOW_NAME), true);
+        // 最近图标：开关全局一份；最近打开顺序按标签各存各的（半屏/全屏共享同一标签的记录）
+        showRecentIcons = prefs().getBoolean(KEY_RECENT_ICONS, false);
+        // 窗口被回收重建：三分钟内从最近图标点开的锚点仍然有效
+        long anchorAt = prefs().getLong(KEY_ANCHOR_AT, 0L);
+        if (anchorAt > 0 && System.currentTimeMillis() - anchorAt < ANCHOR_TTL_MS) {
+            pendingAnchorPkg = prefs().getString(KEY_ANCHOR_PKG, null);
+            pendingAnchorOffset = prefs().getInt(KEY_ANCHOR_OFF, 0);
+            pendingAnchorTab = prefs().getString(KEY_ANCHOR_TAB, null);
+            pendingAnchorPos = prefs().getInt(KEY_ANCHOR_POS, -1);
+            anchorSetAt = 0;
+            anchorFromDisk = pendingAnchorPkg != null;
+            anchorPending = anchorFromDisk;
+        }
         quickRemove = panelMode && prefs().getBoolean(KEY_PANEL_QUICK_REMOVE, false);
         quickPanelEnabled = prefs().getBoolean(KEY_QUICK_PANEL_ENABLED, false);
         // 移动图标改成一次性动作（长按操作单进入），启动时不再恢复上次状态
@@ -1295,6 +1343,15 @@ public class FreezeListActivity extends BaseActivity {
                     (v, l, t, r, b, ol, ot, or, ob) -> applyFabPosition());
         }
         loadTabs();
+        // 窗口被回收重建：从最近图标点开的那次还没回来，先把标签切回点开时所在的，
+        // 免得首帧先闪一下默认标签（render 里还有一层同样的兜底）
+        if (pendingAnchorPkg != null && pendingAnchorTab != null) {
+            Tab anchorTab = findTab(pendingAnchorTab);
+            if (anchorTab != null && anchorTab.visible) {
+                currentTabId = pendingAnchorTab;
+                prefs().edit().putString(KEY_CURRENT_TAB, currentTabId).apply();
+            }
+        }
         setSysHintVisible();
         renderTabBar();
         // 进页面就把名单文件刷新一次：新装/卸载、标签变化都靠这次对齐
@@ -1312,6 +1369,10 @@ public class FreezeListActivity extends BaseActivity {
 
                 @Override
                 public void afterTextChanged(android.text.Editable s) {
+                    // 开始搜索就是用户主动接管列表：这次的位置记忆作废，别按旧锚点抢位置
+                    if (anchorPending) {
+                        clearScrollAnchor();
+                    }
                     // 输入防抖：逐字输入只在停下来 150ms 后刷新一次，避免每敲一下就重绑整屏
                     searchHandler.removeCallbacks(searchRunnable);
                     searchHandler.postDelayed(searchRunnable, 150);
@@ -1558,7 +1619,11 @@ public class FreezeListActivity extends BaseActivity {
         panelContentPx = Math.max(panelMinHpx, Math.min(panelMaxHpx, content));
         View scrim = findViewById(R.id.panel_scrim);
         if (scrim != null) {
-            scrim.setOnClickListener(v -> closeWithIntro(this::finish));
+            scrim.setOnClickListener(v -> {
+                // 点遮罩关闭同样是用户主动收起，清掉位置记忆
+                removePersistedAnchor();
+                closeWithIntro(this::finish);
+            });
         }
         View handle = findViewById(R.id.panel_handle);
         if (handle != null) {
@@ -2483,8 +2548,11 @@ public class FreezeListActivity extends BaseActivity {
         if (panelMode) {
             schedulePanelStatusTone();
         }
-        // 桌面图标再次拉起也算新一次进入：落回默认标签
-        resetToDefaultTab();
+        // 桌面图标再次拉起也算新一次进入：落回默认标签；
+        // 但从最近图标点开后返回时，标签与滚动位置都要保持原样
+        if (pendingAnchorPkg == null) {
+            resetToDefaultTab();
+        }
     }
 
     /** 入口带的一次性标记：消费掉，避免重建时重复播放。 */
@@ -3504,6 +3572,14 @@ public class FreezeListActivity extends BaseActivity {
         refreshChannelNames();
         // 每次回到页面都重新读一次系统真值
         reload();
+        // 半屏面板和全屏列表是两个 Activity 实例，共用同一份偏好：
+        // 在任一侧改了「列表显示最近打开应用」，回到这边必须同步，
+        // 否则这个实例一直用启动时读到的旧值（表现为最近行明明开了却不显示）
+        boolean recentOn = prefs().getBoolean(KEY_RECENT_ICONS, false);
+        if (recentOn != showRecentIcons) {
+            showRecentIcons = recentOn;
+            render();
+        }
         // 授权管理器里点完「允许」回到凚时自动重测：失败缓存有 TTL，这里强制重来一次
         if (privDialog != null && privDialog.isShowing()) {
             recheckPrivilegeAsync(true, true, null);
@@ -3531,8 +3607,9 @@ public class FreezeListActivity extends BaseActivity {
         super.onStart();
         if (wasStopped) {
             wasStopped = false;
-            // 从后台回前台算新一次进入，落回默认标签；进选应用页这类内部跳转不算
-            if (!pickerOpen && !isFinishing()) {
+            // 从后台回前台算新一次进入，落回默认标签；进选应用页这类内部跳转不算。
+            // 从最近图标点开后返回时保持当前位置，不切标签也不回顶。
+            if (!pickerOpen && pendingAnchorPkg == null && !isFinishing()) {
                 resetToDefaultTab();
             }
         }
@@ -3613,6 +3690,8 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 关闭当前页：半屏走收起过渡并移除任务，全屏直接 finish，落点交给系统。 */
     private void closeSelf() {
+        // 用户主动关闭：这次「从最近图标点开」的位置记忆到此结束，下次进入按默认标签
+        removePersistedAnchor();
         if (panelMode) {
             closeWithIntro(() -> {
                 finishAndRemoveTask();
@@ -4413,6 +4492,8 @@ public class FreezeListActivity extends BaseActivity {
         if (t == null || !t.visible) {
             return;
         }
+        // 用户主动切标签：这次「从最近图标点开」的位置记忆结束
+        clearScrollAnchor();
         currentTabId = id;
         prefs().edit().putString(KEY_CURRENT_TAB, id).apply();
         setSysHintVisible();
@@ -4764,93 +4845,89 @@ public class FreezeListActivity extends BaseActivity {
                 "sp", titleView, "桌面图标模式");
     }
 
-    /** 冻结后是否保留桌面图标：选「是」走系统暂停，选「否」恢复默认冻结。 */
-    private void showKeepIconChoiceDialog() {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        int side = Ui.dp(this, 16);
-        col.setPadding(side, Ui.dp(this, 6), side, Ui.dp(this, 2));
+    /**
+     * 二级选项弹窗：与「列表图标 → 主题图标」同一套模板——
+     * 左侧单选圆点、主标题 13sp、副标题 11sp、选中项蓝色加粗，标题与「返回」位置一致。
+     */
+    private void showRadioChoiceDialog(String title, String[] labels,
+                                       String[] subs, int current,
+                                       android.content.DialogInterface.OnClickListener onPick) {
+        android.widget.BaseAdapter adapter = new android.widget.BaseAdapter() {
+            @Override
+            public int getCount() {
+                return labels.length;
+            }
 
-        // 标题与「白名单列表」同一套：内容内左对齐，16sp 加粗，不再用系统标题的内缩
-        TextView heading = Ui.text(this, "冻结后是否保留桌面图标", 16, Ui.TEXT_PRIMARY, true);
-        col.addView(heading, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            @Override
+            public Object getItem(int position) {
+                return labels[position];
+            }
 
-        TextView yes = new TextView(this);
-        yes.setText("系统暂停（显示图标）");
-        yes.setTextSize(13);
-        yes.setTextColor(getColor(R.color.text_primary));
-        yes.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
+            @Override
+            public long getItemId(int position) {
+                return position;
+            }
 
-        TextView no = new TextView(this);
-        no.setText("默认冻结（隐藏图标）");
-        no.setTextSize(13);
-        no.setTextColor(getColor(R.color.text_primary));
-        no.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                LinearLayout row = new LinearLayout(FreezeListActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(Ui.dp(FreezeListActivity.this, 20), Ui.dp(FreezeListActivity.this, 5),
+                        Ui.dp(FreezeListActivity.this, 20), Ui.dp(FreezeListActivity.this, 5));
 
-        // 默认冻结排第一（当前默认项），系统暂停排第二
-        col.addView(no);
-        col.addView(yes);
+                // 左侧单选圆点：选中实心蓝，未选灰色空心，与主题图标来源完全一致
+                SelectDotView dot = new SelectDotView(FreezeListActivity.this, position == current);
+                row.addView(dot, new LinearLayout.LayoutParams(
+                        Ui.dp(FreezeListActivity.this, 16), Ui.dp(FreezeListActivity.this, 16)));
 
+                LinearLayout texts = new LinearLayout(FreezeListActivity.this);
+                texts.setOrientation(LinearLayout.VERTICAL);
+                texts.addView(Ui.text(FreezeListActivity.this, labels[position], 13,
+                        position == current ? Ui.BLUE : Ui.TEXT_PRIMARY, position == current));
+                if (subs != null && position < subs.length && subs[position] != null) {
+                    TextView sub = Ui.text(FreezeListActivity.this, subs[position], 11,
+                            Ui.TEXT_SECONDARY, false);
+                    sub.setSingleLine(true);
+                    sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+                    slp.topMargin = Ui.dp(FreezeListActivity.this, 2);
+                    texts.addView(sub, slp);
+                }
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                tlp.leftMargin = Ui.dp(FreezeListActivity.this, 12);
+                row.addView(texts, tlp);
+                return row;
+            }
+        };
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(col)
+                .setTitle(title)
+                .setAdapter(adapter, onPick)
                 .setNegativeButton("返回", null)
                 .create();
-        yes.setOnClickListener(v -> {
-            applyKeepLauncherIcon(true);
-            dialog.dismiss();
-        });
-        no.setOnClickListener(v -> {
-            applyKeepLauncherIcon(false);
-            dialog.dismiss();
-        });
         dialog.show();
         Ui.roundAlertDialog(dialog);
         applySettingsAlignment(dialog);
+        clampDialogAbovePanel(dialog);
     }
 
-    /** 白名单标识位置：左下角 / 右下角，弹窗与白名单列表同宽。 */
+    /** 冻结后是否保留桌面图标：选「是」走系统暂停，选「否」恢复默认冻结。 */
+    private void showKeepIconChoiceDialog() {
+        showRadioChoiceDialog("冻结后是否保留桌面图标",
+                new String[]{"默认冻结（隐藏图标）", "系统暂停（显示图标）"}, null,
+                keepLauncherIcon ? 1 : 0,
+                (dialog, which) -> applyKeepLauncherIcon(which == 1));
+    }
+
+    /** 白名单标识位置：左下角 / 右下角。 */
     private void showWhiteBadgePosDialog() {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        int side = Ui.dp(this, 16);
-        col.setPadding(side, Ui.dp(this, 6), side, Ui.dp(this, 2));
-
-        // 标题与「白名单列表」同一套：内容内左对齐，16sp 加粗
-        TextView heading = Ui.text(this, "标识位置", 16, Ui.TEXT_PRIMARY, true);
-        col.addView(heading, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView left = new TextView(this);
-        left.setText("左下角");
-        left.setTextSize(13);
-        left.setTextColor(getColor(R.color.text_primary));
-        left.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
-
-        TextView right = new TextView(this);
-        right.setText("右下角");
-        right.setTextSize(13);
-        right.setTextColor(getColor(R.color.text_primary));
-        right.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
-
-        col.addView(left);
-        col.addView(right);
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(col)
-                .setNegativeButton("返回", null)
-                .create();
-        left.setOnClickListener(v -> {
-            applyWhiteBadgePos(false);
-            dialog.dismiss();
-        });
-        right.setOnClickListener(v -> {
-            applyWhiteBadgePos(true);
-            dialog.dismiss();
-        });
-        dialog.show();
-        Ui.roundAlertDialog(dialog);
-        applySettingsAlignment(dialog);
+        showRadioChoiceDialog("标识位置",
+                new String[]{"左下角", "右下角"}, null,
+                whiteBadgeRight ? 1 : 0,
+                (dialog, which) -> applyWhiteBadgePos(which == 1));
     }
 
     /** 标识位置入口文案：和白名单入口同一行样式，只显示当前选项。 */
@@ -4873,52 +4950,14 @@ public class FreezeListActivity extends BaseActivity {
         return "· 同步全局：" + (WallpaperSource.globalOn(this) ? "同步" : "不同步");
     }
 
-    /** 与「将壁纸同步长按选项框」同一套弹窗：同步 / 不同步 二选一。 */
+    /** 自定义壁纸「同步全局」：同步 / 不同步 二选一。 */
     private void showWpGlobalDialog() {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        int side = Ui.dp(this, 16);
-        col.setPadding(side, Ui.dp(this, 2), side, Ui.dp(this, 2));
-
-        TextView sync = new TextView(this);
-        sync.setText("同步");
-        sync.setTextSize(13);
-        sync.setTextColor(getColor(R.color.text_primary));
-        sync.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
-
-        TextView noSync = new TextView(this);
-        noSync.setText("不同步");
-        noSync.setTextSize(13);
-        noSync.setTextColor(getColor(R.color.text_primary));
-        noSync.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
-
-        col.addView(sync);
-        col.addView(noSync);
-
-        TextView tip = new TextView(this);
-        tip.setText("选「同步」后，自定义壁纸会同步到所有界面：设置页、长按图标选择框、快面板、关于凚、更新日志、各种弹窗、各种弹出打字框等。");
-        tip.setTextSize(11);
-        tip.setTextColor(getColor(R.color.text_secondary));
-        tip.setLineSpacing(Ui.dp(this, 2), 1f);
-        tip.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
-        col.addView(tip);
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("同步全局")
-                .setView(col)
-                .setNegativeButton("返回", null)
-                .create();
-        sync.setOnClickListener(v -> {
-            applyWpGlobalSync(true);
-            dialog.dismiss();
-        });
-        noSync.setOnClickListener(v -> {
-            applyWpGlobalSync(false);
-            dialog.dismiss();
-        });
-        dialog.show();
-        Ui.roundAlertDialog(dialog);
-        applySettingsAlignment(dialog);
+        // 说明文字放进「同步」的副标题里：AlertDialog 的 message 与 list 同时设置时只会显示 message
+        showRadioChoiceDialog("同步全局",
+                new String[]{"同步", "不同步"},
+                new String[]{"壁纸同步到设置页、快面板、各种弹窗等", null},
+                WallpaperSource.globalOn(this) ? 0 : 1,
+                (dialog, which) -> applyWpGlobalSync(which == 0));
     }
 
     /** 「同步全局」开关落地：只存偏好并刷新开着的设置页/快面板底板，之后打开的弹窗自动生效。 */
@@ -5885,8 +5924,10 @@ public class FreezeListActivity extends BaseActivity {
             }
             shown.add(it);
         }
-        // 没有手动拖拽过才按「已冻结在前、组内名称升序」自动排；自定义顺序不受状态变化影响
-        if (!customOrder()) {
+        // 没有手动拖拽过才按「已冻结在前、组内名称升序」自动排；自定义顺序不受状态变化影响。
+        // 自定义顺序为空（换机、清数据、旧版本残留）时仍要排序，否则 items 的
+        // HashMap 原始顺序会直接怼到屏幕上，看起来就是「一片乱序」。
+        if (!customOrder() || savedOrder().isEmpty()) {
             Collections.sort(shown, FreezeListActivity::byDefault);
         }
         return shown;
@@ -5917,12 +5958,34 @@ public class FreezeListActivity extends BaseActivity {
         if (grid == null) {
             return;
         }
-        grid.setLayoutManager(new androidx.recyclerview.widget.GridLayoutManager(
-                this, Math.max(2, gridColumns)));
+        final androidx.recyclerview.widget.GridLayoutManager glm =
+                new androidx.recyclerview.widget.GridLayoutManager(
+                        this, Math.max(2, gridColumns));
+        // 最近图标表头占满一整行，其余应用格子仍然一格一个 span
+        glm.setSpanSizeLookup(new androidx.recyclerview.widget.GridLayoutManager.SpanSizeLookup() {
+            @Override
+            public int getSpanSize(int position) {
+                return gridAdapter != null && gridAdapter.isHeaderPosition(position)
+                        ? glm.getSpanCount() : 1;
+            }
+        });
+        grid.setLayoutManager(glm);
         gridAdapter = new GridAdapter();
         grid.setAdapter(gridAdapter);
         itemTouchHelper = new androidx.recyclerview.widget.ItemTouchHelper(new DragCallback());
         itemTouchHelper.attachToRecyclerView(grid);
+        // 用户真正拖动列表后就不再按旧锚点抢位置；程序化 scrollToPosition 不会进 DRAGGING。
+        // 返回键 / 其它按键不走这里，避免窗口重建后按返回就把锚点清掉。
+        grid.addOnScrollListener(new androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(androidx.recyclerview.widget.RecyclerView rv,
+                                             int newState) {
+                if (newState == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_DRAGGING
+                        && pendingAnchorPkg != null) {
+                    clearScrollAnchor();
+                }
+            }
+        });
     }
 
     /** 列数变化只改 spanCount，不重建行。 */
@@ -5985,8 +6048,9 @@ public class FreezeListActivity extends BaseActivity {
             render();
         }
         int idx = filtered().indexOf(added);
+        // 适配器最前面可能有一行最近图标表头，滚动位置要加上它的偏移
         if (idx >= 0 && grid != null) {
-            grid.scrollToPosition(idx);
+            grid.scrollToPosition(idx + (gridAdapter == null ? 0 : gridAdapter.headerOffset()));
         }
     }
 
@@ -5994,6 +6058,18 @@ public class FreezeListActivity extends BaseActivity {
     private void render() {
         if (grid == null) {
             return;
+        }
+        // 从最近图标点开再回来：万一标签被切走（重建 / 回默认标签），
+        // 先切回点开时所在的标签；这里不调 scrollToTop，位置交给下面的锚点恢复。
+        if (anchorPending && pendingAnchorTab != null
+                && !pendingAnchorTab.equals(currentTabId)) {
+            Tab anchorTab = findTab(pendingAnchorTab);
+            if (anchorTab != null && anchorTab.visible) {
+                currentTabId = pendingAnchorTab;
+                prefs().edit().putString(KEY_CURRENT_TAB, currentTabId).apply();
+                setSysHintVisible();
+                renderTabBar();
+            }
         }
         List<Item> shown = filtered();
         // 选中项被切标签 / 搜索 / 刷新筛掉后立刻取消选中，避免下次点击被当成「第二次点击」
@@ -6018,6 +6094,10 @@ public class FreezeListActivity extends BaseActivity {
         syncSpanCount();
         if (gridAdapter != null) {
             gridAdapter.submit(shown);
+        }
+        // 从列表点开应用返回：重排后把滚动位置拉回锚点（只拉一次，到位即止）
+        if (anchorPending) {
+            restoreScrollAnchor();
         }
         reapplyFullscreenSurfaces();
         // render 之后 cell 都绑定好了；如果还在多选态，补上抖动和选中圈
@@ -6318,6 +6398,250 @@ public class FreezeListActivity extends BaseActivity {
         return cell;
     }
 
+    /** 记下当前第一个可见格子作为锚点；停在顶部时用空串表示「回到 0 位」。 */
+    private void captureScrollAnchor() {
+        if (grid == null || gridAdapter == null
+                || !(grid.getLayoutManager()
+                instanceof androidx.recyclerview.widget.LinearLayoutManager)) {
+            return;
+        }
+        androidx.recyclerview.widget.LinearLayoutManager lm =
+                (androidx.recyclerview.widget.LinearLayoutManager) grid.getLayoutManager();
+        int first = lm.findFirstVisibleItemPosition();
+        int index = first - gridAdapter.headerOffset();
+        // 点开时在哪个标签，回来就必须还在哪个标签
+        pendingAnchorTab = currentTabId;
+        if (index < 0 || index >= gridAdapter.shownCount()) {
+            // 表头占住第一个位置或列表为空：记住「就在顶部」
+            pendingAnchorPkg = index < 0 ? "" : null;
+            pendingAnchorOffset = 0;
+            pendingAnchorPos = -1;
+            anchorPending = pendingAnchorPkg != null;
+            anchorSetAt = android.os.SystemClock.uptimeMillis();
+            persistScrollAnchor();
+            return;
+        }
+        View firstView = lm.findViewByPosition(first);
+        pendingAnchorPkg = gridAdapter.pkgAt(index);
+        pendingAnchorOffset = firstView == null ? 0 : firstView.getTop() - grid.getPaddingTop();
+        pendingAnchorPos = index;
+        anchorPending = true;
+        anchorSetAt = android.os.SystemClock.uptimeMillis();
+        persistScrollAnchor();
+    }
+
+    /** 锚点落盘：窗口被回收重建后，重新进页面也能按同一位置还原。 */
+    private void persistScrollAnchor() {
+        prefs().edit()
+                .putString(KEY_ANCHOR_PKG, pendingAnchorPkg)
+                .putInt(KEY_ANCHOR_OFF, pendingAnchorOffset)
+                .putString(KEY_ANCHOR_TAB, pendingAnchorTab)
+                .putInt(KEY_ANCHOR_POS, pendingAnchorPos)
+                .putLong(KEY_ANCHOR_AT, System.currentTimeMillis())
+                .apply();
+    }
+
+    /**
+     * 回到页面后按锚点滚回原位；包名为空串表示直接回顶部。
+     *
+     * 只放一次位置不够稳：窗口重建时首帧的 adapter 可能还是空的，
+     * scrollToPositionWithOffset 会被紧接着的 notifyDataSetChanged 冲掉；
+     * 半屏面板回前台时列表高度还在变，也会把位置挤偏。
+     * 这里改成「放位 → 下一帧核对 → 偏了就再放」，最多三次，对上就收工。
+     */
+    private void restoreScrollAnchor() {
+        if (!anchorPending || grid == null || gridAdapter == null) {
+            return;
+        }
+        applyAnchorScroll(0);
+    }
+
+    private void applyAnchorScroll(final int attempt) {
+        if (grid == null || gridAdapter == null || !anchorPending) {
+            return;
+        }
+        final String pkg = pendingAnchorPkg;
+        final int offset = pendingAnchorOffset;
+        final int posHint = pendingAnchorPos;
+        grid.post(() -> {
+            if (grid == null || gridAdapter == null || !anchorPending
+                    || pkg == null || !pkg.equals(pendingAnchorPkg)
+                    || !(grid.getLayoutManager()
+                    instanceof androidx.recyclerview.widget.LinearLayoutManager)) {
+                return;
+            }
+            androidx.recyclerview.widget.LinearLayoutManager lm =
+                    (androidx.recyclerview.widget.LinearLayoutManager) grid.getLayoutManager();
+            if (pkg.isEmpty()) {
+                lm.scrollToPosition(0);
+                clearScrollAnchor();
+                return;
+            }
+            int pos = gridAdapter.positionOf(pkg);
+            if (pos < 0 && posHint >= 0) {
+                // 名单变动导致按包名找不到：按记下的索引兜底，再夹进合法范围
+                pos = Math.min(posHint + gridAdapter.headerOffset(),
+                        Math.max(0, gridAdapter.getItemCount() - 1));
+            }
+            if (pos < 0) {
+                clearScrollAnchor();
+                return;
+            }
+            lm.scrollToPositionWithOffset(pos, offset);
+            final int target = pos;
+            // 两帧后再量一次：目标项没有落在期望偏移上就重放
+            grid.postDelayed(() -> {
+                if (grid == null || gridAdapter == null || !anchorPending) {
+                    return;
+                }
+                androidx.recyclerview.widget.RecyclerView.LayoutManager m = grid.getLayoutManager();
+                if (!(m instanceof androidx.recyclerview.widget.LinearLayoutManager)) {
+                    clearScrollAnchor();
+                    return;
+                }
+                View v = m.findViewByPosition(target);
+                int delta = v == null ? Integer.MIN_VALUE
+                        : v.getTop() - grid.getPaddingTop() - offset;
+                if (v != null && Math.abs(delta) <= 2) {
+                    clearScrollAnchor();
+                } else if (attempt < 2) {
+                    applyAnchorScroll(attempt + 1);
+                } else {
+                    clearScrollAnchor();
+                }
+            }, 32);
+        });
+    }
+
+    private void removePersistedAnchor() {
+        prefs().edit()
+                .remove(KEY_ANCHOR_PKG)
+                .remove(KEY_ANCHOR_OFF)
+                .remove(KEY_ANCHOR_TAB)
+                .remove(KEY_ANCHOR_POS)
+                .remove(KEY_ANCHOR_AT)
+                .apply();
+    }
+
+    private void clearScrollAnchor() {
+        pendingAnchorPkg = null;
+        pendingAnchorOffset = 0;
+        pendingAnchorTab = null;
+        pendingAnchorPos = -1;
+        anchorPending = false;
+        anchorSetAt = 0;
+        anchorFromDisk = false;
+        removePersistedAnchor();
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        // 注意：返回键也会走到这里，不能在这里清锚点——窗口重建后按返回时，
+        // 锚点会被提前清掉，随后的排版就再也回不到原位置。
+        // 用户真正接管列表的情况由 setupGrid 的滚动监听（拖动）和切标签来处理。
+    }
+
+    /** 页面背景上的分割线色：有壁纸时按壁纸明暗取，避免白线糊在白底、黑线糊在黑底。 */
+    private int pageDividerColor() {
+        return wallpaperBitmap == null ? getColor(R.color.divider)
+                : Ui.wallpaperDivider(wallpaperBitmap, 100);
+    }
+
+    /** 最近图标表头：上面一行图标，下面一条分割线；整块占满一行。 */
+    private View buildRecentHeader() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutParams(new androidx.recyclerview.widget.RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.START);
+        root.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        View line = new View(this);
+        line.setBackgroundColor(pageDividerColor());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 0.5f)));
+        lp.topMargin = Ui.dp(this, 2);
+        root.addView(line, lp);
+        return root;
+    }
+
+    /** 把表头内容换成当前最近打开的应用；最近项为空时表头整块不显示（由适配器控制）。 */
+    private void bindRecentHeader(View root, List<Item> recent) {
+        if (!(root instanceof LinearLayout)
+                || ((LinearLayout) root).getChildCount() < 2) {
+            return;
+        }
+        LinearLayout row = (LinearLayout) ((LinearLayout) root).getChildAt(0);
+        row.removeAllViews();
+        for (Item it : recent) {
+            row.addView(buildRecentTile(it));
+        }
+        ((LinearLayout) root).getChildAt(1).setBackgroundColor(pageDividerColor());
+    }
+
+    /** 最近图标格子：与列表格子同样的宽度、图标尺寸、名称与冻结灰化，但只有「点一下打开」。 */
+    private View buildRecentTile(Item it) {
+        // 与列表格子共用同一套视图与绑定：名称左侧雪花、白名单/暂停/隐藏角标、
+        // 冻结灰化与透明度都完全一致，只在交互上收敛为「点一下打开」。
+        Cell cell = buildCellView();
+        bindCellTo(cell, it);
+        cell.root.setOnLongClickListener(null);
+        // 撤掉格子的长按/拖动计时，最近行不参与换位与批量选择
+        cell.root.setOnTouchListener(null);
+        cell.root.setOnClickListener(v -> {
+            if (editMode || selectMode || moveMode || (panelMode && quickRemove)) {
+                return;
+            }
+            // 从最近图标打开：记下当前标签与滚动锚点，返回后原样恢复
+            captureScrollAnchor();
+            if (it.frozen) {
+                unfreezeAndOpen(it, false);
+            } else {
+                launch(it, false);
+            }
+        });
+        return cell.root;
+    }
+
+    /** 取某个标签的最近打开列表；第一次用时从偏好里读出来并缓存。 */
+    private List<String> recentKeys(String tabId) {
+        List<String> keys = recentByTab.get(tabId);
+        if (keys == null) {
+            keys = new ArrayList<>();
+            String saved = prefs().getString(KEY_RECENT_OPEN + tabId, "");
+            if (saved != null && !saved.isEmpty()) {
+                for (String k : saved.split("\n")) {
+                    if (!k.isEmpty() && !keys.contains(k)) {
+                        keys.add(k);
+                    }
+                }
+            }
+            recentByTab.put(tabId, keys);
+        }
+        return keys;
+    }
+
+    /** 记录「从列表打开」：只记到打开时所在的标签，别的标签不受影响。 */
+    private void recordRecentOpen(Item it) {
+        if (it == null || it.pkg == null) {
+            return;
+        }
+        List<String> keys = recentKeys(currentTabId);
+        keys.remove(it.pkg);
+        keys.add(0, it.pkg);
+        while (keys.size() > RECENT_ICONS_MAX) {
+            keys.remove(keys.size() - 1);
+        }
+        prefs().edit().putString(KEY_RECENT_OPEN + currentTabId,
+                android.text.TextUtils.join("\n", keys)).apply();
+        if (showRecentIcons && gridAdapter != null) {
+            gridAdapter.refreshRecent();
+        }
+    }
+
     /**
      * 网格适配器：屏幕外的格子不再创建，滚出屏幕的格子回收复用。
      * 数据源始终是 filtered() 的结果，位置即「可见顺序」。
@@ -6325,7 +6649,13 @@ public class FreezeListActivity extends BaseActivity {
     private final class GridAdapter extends
             androidx.recyclerview.widget.RecyclerView.Adapter<GridAdapter.VH> {
 
+        private static final int TYPE_RECENT = 0;
+        private static final int TYPE_CELL = 1;
+
         private final List<Item> shown = new ArrayList<>();
+        /** 表头要显示的最近应用（已按当前列数截断）；headerShown=false 时整块不占位。 */
+        private final List<Item> recent = new ArrayList<>();
+        private boolean headerShown;
 
         final class VH extends androidx.recyclerview.widget.RecyclerView.ViewHolder {
             final Cell cell;
@@ -6339,7 +6669,77 @@ public class FreezeListActivity extends BaseActivity {
         void submit(List<Item> data) {
             shown.clear();
             shown.addAll(data);
+            recomputeRecent();
+            invalidateSpanCache();
             notifyDataSetChanged();
+        }
+
+        /** 表头是否占用位置：开关打开且最近记录里至少有一个仍在名单内。 */
+        boolean isHeaderPosition(int position) {
+            return headerShown && position == 0;
+        }
+
+        /** 表头占的行数：显示时 1，不显示时 0。 */
+        int headerOffset() {
+            return headerShown ? 1 : 0;
+        }
+
+        /** 按当前列数从最近打开记录里取前 N 个，只保留仍在名单里的应用。 */
+        private void recomputeRecent() {
+            recent.clear();
+            // 列表为空（含搜索没结果）时不显示表头，避免空态卡片上方还挂一排图标
+            if (!showRecentIcons || shown.isEmpty()) {
+                headerShown = false;
+                return;
+            }
+            int limit = Math.max(2, gridColumns);
+            // 搜索时最近行也要跟着筛：搜「夸克」却还在顶上挂着「蚂蚁阿福」，
+            // 会让人以为这行不受搜索影响，也点不进真实结果里
+            String q = search == null ? ""
+                    : search.getText().toString().trim().toLowerCase(Locale.ROOT);
+            // 只取当前标签自己的最近记录，别的标签打开过什么不影响这里
+            for (String key : recentKeys(currentTabId)) {
+                Item found = null;
+                for (Item it : items) {
+                    if (it.pkg.equals(key) && inTab(it, currentTabId)) {
+                        found = it;
+                        break;
+                    }
+                }
+                if (found != null && !q.isEmpty() && !matchesQuery(found, q)) {
+                    // 不匹配当前搜索词：跳过，但不占用的名额继续往下找
+                    continue;
+                }
+                if (found != null) {
+                    recent.add(found);
+                }
+                if (recent.size() >= limit) {
+                    break;
+                }
+            }
+            headerShown = !recent.isEmpty();
+        }
+
+        /** 最近打开记录变化：表头显示/隐藏切换时整表刷新，否则只重绑表头。 */
+        void refreshRecent() {
+            boolean wasShown = headerShown;
+            recomputeRecent();
+            if (wasShown != headerShown) {
+                invalidateSpanCache();
+                notifyDataSetChanged();
+            } else if (headerShown) {
+                notifyItemChanged(0);
+            }
+        }
+
+        /** 表头占满整行，显隐变化后必须让 GridLayoutManager 重新计算 span 索引。 */
+        private void invalidateSpanCache() {
+            if (grid == null || !(grid.getLayoutManager()
+                    instanceof androidx.recyclerview.widget.GridLayoutManager)) {
+                return;
+            }
+            ((androidx.recyclerview.widget.GridLayoutManager) grid.getLayoutManager())
+                    .getSpanSizeLookup().invalidateSpanIndexCache();
         }
 
         /** 当前可见顺序的快照：计数文案与按项刷新都以它为准。 */
@@ -6362,8 +6762,13 @@ public class FreezeListActivity extends BaseActivity {
                     continue;
                 }
                 int pos = vh.getBindingAdapterPosition();
-                if (pos >= 0 && pos < shown.size()) {
-                    bindCellTo(((VH) vh).cell, shown.get(pos));
+                if (isHeaderPosition(pos)) {
+                    bindRecentHeader(vh.itemView, recent);
+                    continue;
+                }
+                int index = pos - headerOffset();
+                if (pos >= 0 && index >= 0 && index < shown.size()) {
+                    bindCellTo(((VH) vh).cell, shown.get(index));
                 }
             }
         }
@@ -6377,10 +6782,19 @@ public class FreezeListActivity extends BaseActivity {
             notifyDataSetChanged();
         }
 
+        int shownCount() {
+            return shown.size();
+        }
+
+        String pkgAt(int index) {
+            return shown.get(index).pkg;
+        }
+
+        /** 适配器里的位置（含表头偏移），供 scrollToPosition / 拖拽定位使用。 */
         int positionOf(String pkg) {
             for (int i = 0; i < shown.size(); i++) {
                 if (shown.get(i).pkg.equals(pkg)) {
-                    return i;
+                    return i + headerOffset();
                 }
             }
             return -1;
@@ -6391,11 +6805,17 @@ public class FreezeListActivity extends BaseActivity {
          * 隐藏项保持原槽位不动，落盘顺序与屏幕上看到的一致。
          */
         void moveRow(int from, int to) {
-            if (from < 0 || to < 0 || from >= shown.size() || to >= shown.size() || from == to) {
+            // 传进来的是适配器位置，去掉表头占的 1 位才是 shown 的下标
+            int offset = headerOffset();
+            int fromIndex = from - offset;
+            int toIndex = to - offset;
+            if (fromIndex < 0 || toIndex < 0
+                    || fromIndex >= shown.size() || toIndex >= shown.size()
+                    || fromIndex == toIndex) {
                 return;
             }
-            Item moving = shown.remove(from);
-            shown.add(to, moving);
+            Item moving = shown.remove(fromIndex);
+            shown.add(toIndex, moving);
             Set<Item> visible = new HashSet<>(shown);
             int k = 0;
             for (int i = 0; i < items.size(); i++) {
@@ -6408,18 +6828,30 @@ public class FreezeListActivity extends BaseActivity {
 
         @Override
         public int getItemCount() {
-            return shown.size();
+            return shown.size() + headerOffset();
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return isHeaderPosition(position) ? TYPE_RECENT : TYPE_CELL;
         }
 
         @Override
         public VH onCreateViewHolder(ViewGroup parent, int viewType) {
+            if (viewType == TYPE_RECENT) {
+                return new VH((LinearLayout) buildRecentHeader(), null);
+            }
             Cell cell = buildCellView();
             return new VH(cell.root, cell);
         }
 
         @Override
         public void onBindViewHolder(VH holder, int position) {
-            bindCellTo(holder.cell, shown.get(position));
+            if (isHeaderPosition(position)) {
+                bindRecentHeader(holder.itemView, recent);
+                return;
+            }
+            bindCellTo(holder.cell, shown.get(position - headerOffset()));
         }
     }
 
@@ -6430,6 +6862,11 @@ public class FreezeListActivity extends BaseActivity {
         public int getMovementFlags(androidx.recyclerview.widget.RecyclerView rv,
                                     androidx.recyclerview.widget.RecyclerView.ViewHolder vh) {
             if (!moveMode || editMode) {
+                return makeMovementFlags(0, 0);
+            }
+            // 表头不是应用格子，不参与拖动换位
+            if (gridAdapter != null
+                    && gridAdapter.isHeaderPosition(vh.getAdapterPosition())) {
                 return makeMovementFlags(0, 0);
             }
             return makeMovementFlags(
@@ -6463,6 +6900,10 @@ public class FreezeListActivity extends BaseActivity {
                 return false;
             }
             if (gridAdapter != null) {
+                // 表头不能被拖动、也不能作为落点
+                if (gridAdapter.isHeaderPosition(from) || gridAdapter.isHeaderPosition(to)) {
+                    return false;
+                }
                 gridAdapter.moveRow(from, to);
             }
             dragMoved = true;
@@ -9200,7 +9641,33 @@ public class FreezeListActivity extends BaseActivity {
         });
     }
 
+    /**
+     * 把「用户当前看到的顺序」固化成自定义顺序。
+     *
+     * 不能直接存 items 的原顺序：items 是 HashSet/HashMap 拼出来的，
+     * 顺序本身是乱的（只是在显示时被 filtered 排过）。一旦按原顺序存盘并转成
+     * 自定义顺序，列表就不再排序，整屏会瞬间变成乱序——用户看到的就是「点一下全跑了」。
+     * 这里先按当前显示顺序重排 items，再落盘，固化前后屏幕一模一样。
+     */
     private void persistOrder() {
+        List<Item> ordered = new ArrayList<>(items.size());
+        java.util.HashSet<Item> seen = new java.util.HashSet<>();
+        // 以「适配器正在显示的顺序」为准，这是用户眼睛看到的顺序；
+        // filtered() 会按当前 frozen 重新排一遍，和解冻回调的时机差一点就会存错
+        List<Item> onScreen = gridAdapter == null
+                ? filtered() : gridAdapter.shown();
+        for (Item it : onScreen) {
+            if (seen.add(it)) {
+                ordered.add(it);
+            }
+        }
+        for (Item it : items) {
+            if (seen.add(it)) {
+                ordered.add(it);
+            }
+        }
+        items.clear();
+        items.addAll(ordered);
         StringBuilder sb = new StringBuilder();
         for (Item it : items) {
             if (sb.length() > 0) {
@@ -9219,9 +9686,16 @@ public class FreezeListActivity extends BaseActivity {
      * 冻结状态变化后列表不再按「已冻结在前、名称升序」重排，图标留在原处。
      */
     private void keepOrderBeforeUnfreeze() {
-        if (!customOrder()) {
-            persistOrder();
+        if (customOrder()) {
+            return;
         }
+        // 搜索时屏幕上只有一个子集，拿它当全量顺序存下去会把没搜到的应用全赶到末尾，
+        // 清空搜索后整屏就变了样。这种时候宁可不固化：解冻的是搜索结果里的应用，
+        // 位置变化最多影响几条，比整表错位好。
+        if (search != null && search.getText().length() > 0) {
+            return;
+        }
+        persistOrder();
     }
 
     /** 每格宽度：按屏幕可用宽度均分，保证整行等宽、左右对称。 */
@@ -10677,6 +11151,23 @@ public class FreezeListActivity extends BaseActivity {
             prefs().edit().putBoolean(KEY_PANEL_DISMISS, on).apply();
         });
 
+        // 列表顶部最近图标：放在「一键冻结后收起列表」上面
+        CheckBox recentIconsBox = new CheckBox(this);
+        recentIconsBox.setText("列表显示最近打开应用");
+        recentIconsBox.setTextSize(11);
+        recentIconsBox.setTextColor(getColor(R.color.text_secondary));
+        recentIconsBox.setMinimumHeight(Ui.dp(this, 32));
+        recentIconsBox.setChecked(showRecentIcons);
+        recentIconsBox.setOnCheckedChangeListener((btn, on) -> {
+            showRecentIcons = on;
+            prefs().edit().putBoolean(KEY_RECENT_ICONS, on).apply();
+            render();
+            if (on) {
+                // 打开后直接回到顶部，能立刻看到最近图标行
+                scrollToTop();
+            }
+        });
+
         CheckBox hideRecentsBox = new CheckBox(this);
         hideRecentsBox.setText("隐藏最近任务卡片");
         hideRecentsBox.setTextSize(11);
@@ -11106,6 +11597,11 @@ public class FreezeListActivity extends BaseActivity {
         int tabOnlyIdx = dismissBox == null
                 ? personalBody.getChildCount() : personalBody.indexOfChild(dismissBox);
         personalBody.addView(tabOnlyBox, Math.max(0, tabOnlyIdx));
+        // 最近图标开关紧贴「一键冻结后收起列表」上方
+        if (dismissBox != null) {
+            personalBody.addView(recentIconsBox,
+                    Math.max(0, personalBody.indexOfChild(dismissBox)));
+        }
 
         if (handleBox != null) {
             personalBody.addView(handleBox);
@@ -12938,8 +13434,8 @@ public class FreezeListActivity extends BaseActivity {
                 LinearLayout row = new LinearLayout(FreezeListActivity.this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(Ui.dp(FreezeListActivity.this, 20), Ui.dp(FreezeListActivity.this, 10),
-                        Ui.dp(FreezeListActivity.this, 20), Ui.dp(FreezeListActivity.this, 10));
+                row.setPadding(Ui.dp(FreezeListActivity.this, 20), Ui.dp(FreezeListActivity.this, 5),
+                        Ui.dp(FreezeListActivity.this, 20), Ui.dp(FreezeListActivity.this, 5));
 
                 // 左侧单选圆点：选中实心蓝，未选灰色空心。不用图形标识，避免和文字对不上
                 SelectDotView dot = new SelectDotView(FreezeListActivity.this, position == current);
@@ -21815,9 +22311,16 @@ public class FreezeListActivity extends BaseActivity {
      * 不弹任何二次确认。成功路径完全静默，失败只给一句短原因。
      */
     private void unfreezeAndOpen(Item it) {
+        unfreezeAndOpen(it, true);
+    }
+
+    private void unfreezeAndOpen(Item it, boolean recordRecent) {
         if (working) {
             return;
         }
+        // 必须在改 frozen 之前固化顺序：解冻后这个应用会从「冻结组」掉到「非冻结组」，
+        // 若等状态改完再固化，钉住的是已经重排过的顺序，图标照样跳到别处去。
+        keepOrderBeforeUnfreeze();
         if (it.hidden) {
             openHidden(it);
             return;
@@ -21857,9 +22360,9 @@ public class FreezeListActivity extends BaseActivity {
                 if (it.userId == 0) {
                     SuspendSupport.forget(this, packagePart(it.pkg));
                 }
-                keepOrderBeforeUnfreeze();
+                // 顺序在进入本方法时已经固化，这里不必再钉一次
                 rebindCells();
-                launch(it);
+                launch(it, recordRecent);
                 // 副应用顺带解冻放到主应用拉起之后，别挡在打开的路径上
                 if (subKey != null) {
                     unfreezeSubQuiet(subKey);
@@ -21924,6 +22427,21 @@ public class FreezeListActivity extends BaseActivity {
     }
 
     private void launch(Item it) {
+        launch(it, true);
+    }
+
+    /** recordRecent=false 用于从最近图标行打开：不改变最近行的顺序，图标位置保持不动。 */
+    private void launch(Item it, boolean recordRecent) {
+        // 从列表里点开任何应用都先记一次滚动锚点：返回后按原位恢复，
+        // 同时覆盖上一次的旧锚点——否则第二次点开后会跳回第一次的位置
+        captureScrollAnchor();
+        // 这里只处理「本来就没冻结」的应用，打开它不会改变 frozen，
+        // filtered() 的重排结果必然与当前一致，所以不必固化顺序。
+        // 真正会把图标挤走的是解冻（frozen true→false），那条路径在 unfreezeAndOpen 里提前钉住。
+        if (recordRecent) {
+            // 从列表打开即记一次「最近打开」，顶部最近图标行按这个顺序排
+            recordRecentOpen(it);
+        }
         String name = packagePart(it.pkg);
         // 分身不能用主用户的 getLaunchIntentForPackage：主应用被冻结（disabled）时
         // PackageManager 会返回 null，表现为「该应用没有可启动的界面」，而桌面能正常打开。
