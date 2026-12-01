@@ -1432,7 +1432,7 @@ public class AppFreezeActivity extends BaseActivity {
         ed.apply();
         loadFreezeListKeys();
         SwipeFreeze.syncAsync(this);
-        Toast.makeText(this, "已从列表移除", Toast.LENGTH_SHORT).show();
+        JinToast.show(this, "已从列表移除");
     }
 
     private void removeFromList(App a) {
@@ -1466,7 +1466,7 @@ public class AppFreezeActivity extends BaseActivity {
         }
         ed.apply();
         if (!a.frozen) {
-            Toast.makeText(this, "已移出名单", Toast.LENGTH_SHORT).show();
+            JinToast.show(this, "已移出名单");
             return;
         }
         doPickUnfreeze(a, cells.get(instanceKey(a.pkg, a.userId)));
@@ -1547,8 +1547,7 @@ public class AppFreezeActivity extends BaseActivity {
         MoveTabDialog.show(this, a.label, a.icon, entries, target -> {
             // 用户应用不允许进入内置的「系统应用」标签
             if (!a.system && "system".equals(target.id)) {
-                Toast.makeText(this, "用户应用禁止移入系统应用标签",
-                        Toast.LENGTH_SHORT).show();
+                JinToast.show(this, "用户应用禁止移入系统应用标签");
                 return false;
             }
             try {
@@ -1559,8 +1558,7 @@ public class AppFreezeActivity extends BaseActivity {
                 o.put(key, arr);
                 fp.edit().putString("app_tabs", o.toString()).apply();
                 com.jin.freeze.core.SwipeFreeze.syncAsync(this);
-                Toast.makeText(this, "已移动到「" + target.name + "」",
-                        Toast.LENGTH_SHORT).show();
+                JinToast.show(this, "已移动到「" + target.name + "」");
             } catch (Exception ignored) {
             }
             return true;
@@ -1574,7 +1572,7 @@ public class AppFreezeActivity extends BaseActivity {
         try {
             startActivity(detail);
         } catch (Exception e) {
-            Toast.makeText(this, "无法打开系统设置", Toast.LENGTH_SHORT).show();
+            JinToast.show(this, "无法打开系统设置");
         }
     }
 
@@ -1622,7 +1620,7 @@ public class AppFreezeActivity extends BaseActivity {
                     a.frozen = false;
                     a.suspended = false;
                     bindCell(a, cell);
-                    Toast.makeText(this, "已解冻", Toast.LENGTH_SHORT).show();
+                    JinToast.show(this, "已解冻");
                 } else {
                     Ui.smallDialog(this, "解冻失败",
                             a.label + "：" + Ui.pmReason(r, false), "知道了");
@@ -1810,16 +1808,16 @@ public class AppFreezeActivity extends BaseActivity {
 
     private void toggle(App a) {
         if (!root) {
-            Toast.makeText(this, "需要 root、Shizuku 或 Dhizuku 权限才能冻结/解冻", Toast.LENGTH_SHORT).show();
+            JinToast.show(this, "需要 root、Shizuku 或 Dhizuku 权限才能冻结/解冻");
             requestPrivAfterFail();
             return;
         }
         if (working) {
-            Toast.makeText(this, "正在执行其他操作，请稍后再试", Toast.LENGTH_SHORT).show();
+            JinToast.show(this, "正在执行其他操作，请稍后再试");
             return;
         }
         if (!a.frozen && isWhitelisted(a.pkg, a.userId)) {
-            Toast.makeText(this, a.label + " 在白名单里，不会被冻结", Toast.LENGTH_SHORT).show();
+            JinToast.show(this, a.label + " 在白名单里，不会被冻结");
             return;
         }
         boolean toFreeze = !a.frozen;
@@ -1898,7 +1896,7 @@ public class AppFreezeActivity extends BaseActivity {
                 updateBatchBar();
                 refreshFrozen();
                 // 长按图标菜单触发的提示走系统默认 Toast
-                Toast.makeText(this, toFreeze ? "已冻结" : "已解冻", Toast.LENGTH_SHORT).show();
+                JinToast.show(this, toFreeze ? "已冻结" : "已解冻");
             });
         });
     }
@@ -1909,7 +1907,7 @@ public class AppFreezeActivity extends BaseActivity {
      */
     private void unfreezeAndOpen(App a) {
         if (!root) {
-            Toast.makeText(this, "需要 root、Shizuku 或 Dhizuku 权限才能解冻并打开", Toast.LENGTH_SHORT).show();
+            JinToast.show(this, "需要 root、Shizuku 或 Dhizuku 权限才能解冻并打开");
             requestPrivAfterFail();
             return;
         }
@@ -1961,8 +1959,7 @@ public class AppFreezeActivity extends BaseActivity {
             targetApps.removeIf(a -> isWhitelisted(a.pkg, a.userId));
             int skipped = before - targetApps.size();
             if (skipped > 0) {
-                Toast.makeText(this, "已跳过白名单应用 " + skipped + " 个",
-                        Toast.LENGTH_SHORT).show();
+                JinToast.show(this, "已跳过白名单应用 " + skipped + " 个");
             }
         }
         if (targetApps.isEmpty()) {
@@ -2205,7 +2202,7 @@ public class AppFreezeActivity extends BaseActivity {
         if (a.userId != 0) {
             String comp = resolveCloneLauncher(a.pkg, a.userId);
             if (comp == null) {
-                Toast.makeText(this, "该应用没有可启动的界面", Toast.LENGTH_SHORT).show();
+                JinToast.show(this, "该应用没有可启动的界面");
                 return;
             }
             PrivShell.Result r = PrivShell.exec(
@@ -2219,7 +2216,7 @@ public class AppFreezeActivity extends BaseActivity {
         }
         Intent i = getPackageManager().getLaunchIntentForPackage(a.pkg);
         if (i == null) {
-            Toast.makeText(this, "该应用没有可启动的界面", Toast.LENGTH_SHORT).show();
+            JinToast.show(this, "该应用没有可启动的界面");
             return;
         }
         // 有双开时直接用 startActivity 会弹「主应用还是双开」：在后台线程明确 --user 0 启动
@@ -2240,8 +2237,7 @@ public class AppFreezeActivity extends BaseActivity {
                     try {
                         startActivity(launch);
                     } catch (Exception e) {
-                        Toast.makeText(this, "打开失败：" + e.getClass().getSimpleName(),
-                                Toast.LENGTH_SHORT).show();
+                        JinToast.show(this, "打开失败：" + e.getClass().getSimpleName());
                     }
                 });
             }

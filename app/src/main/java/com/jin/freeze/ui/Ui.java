@@ -8,6 +8,8 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
@@ -379,7 +381,14 @@ public final class Ui {
         if (w == null) {
             return;
         }
-        w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        // 液态皮肤先铺窗口底色光；非液态保持全透明
+        if (Skin.liquid(root.getContext())) {
+            attachLiquidBg(dialog);
+            // 系统遮罩压得太黑会把色光吃掉，只留一点点保证文字对比
+            w.setDimAmount(0.10f);
+        } else {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
         applyDialogBg(root);
         final int radius = promptRadius(root.getContext());
         root.setOutlineProvider(new ViewOutlineProvider() {
@@ -440,6 +449,35 @@ public final class Ui {
     }
 
     /**
+     * 设置页圆形标识底：跟壁纸明暗成对切换，圈在壁纸上要跳出来，图标跟圈反衬。
+     * 暗壁纸 → 浅色圈；亮壁纸 → 深色圈；没壁纸跟主题（白天浅圈、夜间深圈）。
+     */
+    public static android.graphics.drawable.Drawable okBadgeBg(Context c) {
+        android.graphics.Bitmap bmp = WallpaperSource.globalBitmap(c);
+        boolean lightDisc;
+        if (bmp != null) {
+            lightDisc = wallpaperDark(bmp, WallpaperSource.globalBrightness(c));
+        } else {
+            lightDisc = !Skin.night(c);
+        }
+        android.graphics.drawable.GradientDrawable g =
+                new android.graphics.drawable.GradientDrawable();
+        g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        g.setColor(lightDisc ? 0xFFF1F5FF : 0xFF1C1F24);
+        g.setStroke(dp(c, 1), lightDisc ? 0x33000000 : 0x55FFFFFF);
+        return g;
+    }
+
+    /** 圆形标识里的图标色：跟 okBadgeBg 反衬，浅圈深标、深圈浅标。 */
+    public static int okBadgeIconColor(Context c) {
+        android.graphics.Bitmap bmp = WallpaperSource.globalBitmap(c);
+        boolean lightDisc = bmp != null
+                ? wallpaperDark(bmp, WallpaperSource.globalBrightness(c))
+                : !Skin.night(c);
+        return lightDisc ? 0xFF1A1A1A : Color.WHITE;
+    }
+
+    /**
      * 壁纸调过明暗度后是否偏暗：12×12 网格采样取平均相对亮度，
      * 低于 0.30 视为暗底用白字，否则用黑字。
      */
@@ -486,10 +524,19 @@ public final class Ui {
      * 壁纸底不是圆角 drawable，按 bg_dialog 同款圆角裁切，换底后保持原有圆角。
      */
     public static void applyDialogBg(View v) {
-        android.graphics.drawable.Drawable wp = globalWallpaperBg(v.getContext());
+        Context c = v.getContext();
+        // 液态皮肤优先：面板做成半透明玻璃，让窗口底下的液态层透出来
+        if (Skin.liquid(c)) {
+            // 玻璃只留薄雾：压太厚（72%/68%）会把卡片里的色光盖成纯白/纯黑，
+            // 看起来就是「边缘外渲染了、里面没渲染」
+            applyLiquidPanelBg(v, liquidGlassPct(Skin.night(c)));
+            hostTint(v);
+            return;
+        }
+        android.graphics.drawable.Drawable wp = globalWallpaperBg(c);
         if (wp != null) {
             v.setBackground(wp);
-            final int radius = promptRadius(v.getContext());
+            final int radius = promptRadius(c);
             v.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, Outline outline) {
@@ -500,12 +547,99 @@ public final class Ui {
         } else {
             v.setBackgroundResource(R.drawable.bg_dialog);
         }
-        // 分组展开、动态重建都在布局之后发生：每次布局完都校一遍字色（幂等，只在颜色变化时动）
+        hostTint(v);
+    }
+
+    /** 液态皮肤的玻璃面板：液态色光垫底 + 半透明玻璃盖面，圆角与 bg_dialog 一致。 */
+    private static void applyLiquidPanelBg(View v, int pct) {
+        Context c = v.getContext();
+        boolean night = Skin.night(c);
+        float radius = promptRadius(c);
+        // 玻璃本身不透明、窗口底在部分 ROM 上不画，所以液态必须叠进卡片自己的背景，
+        // 否则只剩一层半透明玻璃 = 「直接透明了、没渲染」
+        v.setBackground(liquidLayerBg(c, night, pct, radius));
+        final float r = radius;
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+            }
+        });
+        v.setClipToOutline(true);
+    }
+
+    /**
+     * 液态玻璃统一档位：只留一层薄雾保证文字可读，色光要明显透出来。
+     * 夜间色团更饱和，多压一点点给浅色文字让路。
+     */
+    public static int liquidGlassPct(boolean night) {
+        return night ? 22 : 12;
+    }
+
+    /**
+     * 液态玻璃底：底层 LiquidBgDrawable（10fps 漂移）+ 上层半透明玻璃。
+     * 圆角由调用方 clipToOutline 裁，这里两层都画满 bounds。
+     */
+    public static android.graphics.drawable.Drawable liquidLayerBg(
+            Context c, boolean night, int glassPct, float radiusPx) {
+        LiquidBgDrawable liquid = new LiquidBgDrawable(c);
+        liquid.start();
+        GradientDrawable glass = new GradientDrawable();
+        glass.setShape(GradientDrawable.RECTANGLE);
+        glass.setCornerRadius(radiusPx);
+        glass.setColor(LiquidBgView.glassColor(c, night, glassPct));
+        return new LayerDrawable(new android.graphics.drawable.Drawable[]{liquid, glass});
+    }
+
+    /** AlertDialog 的确定/取消按钮统一蓝色，避免夜间主题下深底深字。 */
+    private static void tintAlertButtons(View v) {
+        if (v instanceof android.widget.Button) {
+            ((android.widget.Button) v).setTextColor(color(v.getContext(), R.color.blue));
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                tintAlertButtons(g.getChildAt(i));
+            }
+        }
+    }
+
+    /** 分组展开、动态重建都在布局之后发生：每次布局完都校一遍字色（幂等，只在颜色变化时动）。 */
+    private static void hostTint(View v) {
         if (v.getTag(TAG_TINT_HOOKED) == null) {
             v.setTag(TAG_TINT_HOOKED, Boolean.TRUE);
             v.getViewTreeObserver().addOnGlobalLayoutListener(() -> tintTree(v));
         }
         v.post(() -> tintTree(v));
+    }
+
+    /**
+     * 弹窗窗口底统一清成透明。
+     * 液态皮肤的色光由卡片自己的 liquidLayerBg 承担（View 背景必画）；
+     * 以前把色光挂在窗口底，会在卡片四周的阴影留白里露出一圈，看起来就是「边缘多了一层」。
+     */
+    public static void attachLiquidBg(Dialog dialog) {
+        if (dialog == null || dialog.getWindow() == null) {
+            return;
+        }
+        Window w = dialog.getWindow();
+        View decor = w.getDecorView();
+        if (decor != null) {
+            stopLiquid(decor.getBackground());
+            decor.setBackground(null);
+        }
+        w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+    }
+
+    /** 切回默认皮肤时同样保证窗口底全透明（与 attachLiquidBg 现在同义，保留调用点）。 */
+    public static void detachLiquidBg(Dialog dialog) {
+        attachLiquidBg(dialog);
+    }
+
+    private static void stopLiquid(android.graphics.drawable.Drawable d) {
+        if (d instanceof LiquidBgDrawable) {
+            ((LiquidBgDrawable) d).stop();
+        }
     }
 
     /** 记录 TextView 原始文字色，壁纸关掉时按原样还原。 */
@@ -532,8 +666,17 @@ public final class Ui {
      * 没有壁纸底时还原成原始色。
      */
     private static void tintForWallpaper(View v, Context c, android.graphics.Bitmap bmp, int dim) {
+        // 圆形标识底跟着壁纸明暗换色，和图标反衬，避免「深底深标」看不见
+        if ("ok_badge".equals(v.getTag())) {
+            v.setBackground(okBadgeBg(c));
+        }
         if (v instanceof TextView) {
             TextView tv = (TextView) v;
+            // 状态值（已开启/已关闭）配色只认 okValueColor 口径，壁纸/还原都不能改它；
+            // 否则布局监听会把刚点成蓝色的「已开启」按首次快照刷回灰色
+            if ("ok_val".equals(tv.getTag())) {
+                return;
+            }
             Object saved = tv.getTag(TAG_ORIG_TEXT_COLOR);
             if (!(saved instanceof Integer)) {
                 saved = tv.getCurrentTextColor();
@@ -755,7 +898,13 @@ public final class Ui {
         if (w == null) {
             return;
         }
-        w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        // 液态先铺色光窗口底；非液态才清成全透明（避免把已铺的色光盖掉）
+        if (Skin.liquid(dialog.getContext())) {
+            attachLiquidBg(dialog);
+            w.setDimAmount(0.10f);
+        } else {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
         View decor = w.getDecorView();
         if (decor == null) {
             return;
@@ -773,6 +922,10 @@ public final class Ui {
             return;
         }
         applyDialogBg(panel);
+        // 系统 AlertDialog 的按钮色不跟随我们的主题：夜间会变成深底深字，统一改成蓝色
+        final View tintPanel = panel;
+        tintAlertButtons(tintPanel);
+        tintPanel.post(() -> tintAlertButtons(tintPanel));
         final int radius = promptRadius(panel.getContext());
         panel.setOutlineProvider(new ViewOutlineProvider() {
             @Override

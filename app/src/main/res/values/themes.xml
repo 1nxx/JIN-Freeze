@@ -16,7 +16,7 @@
     </style>
 
     <!-- 弹框：四角 16dp 圆角，与自绘弹层保持一致 -->
-    <style name="Theme.Jin.Alert" parent="Theme.MaterialComponents.Dialog.Alert">
+    <style name="Theme.Jin.Alert" parent="Theme.MaterialComponents.DayNight.Dialog.Alert">
         <item name="android:windowBackground">@drawable/bg_dialog</item>
         <item name="android:windowIsFloating">true</item>
         <item name="android:backgroundDimAmount">0.42</item>

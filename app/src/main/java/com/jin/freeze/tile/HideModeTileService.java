@@ -1,13 +1,13 @@
 package com.jin.freeze.tile;
 
 import android.content.Intent;
-import android.widget.Toast;
 
 import com.jin.freeze.JinApp;
 import com.jin.freeze.core.HideSupport;
 import com.jin.freeze.core.PrivShell;
 import com.jin.freeze.core.SwipeFreeze;
 import com.jin.freeze.ui.FreezeListActivity;
+import com.jin.freeze.ui.JinToast;
 
 /**
  * 隐藏应用模式开关（临时）：
@@ -25,7 +25,7 @@ public class HideModeTileService extends JinTileService {
     public void onClick() {
         final boolean next = !HideSupport.modeOn(this);
         if (next && !HideSupport.available(this)) {
-            Toast.makeText(this, "当前权限不支持隐藏应用", Toast.LENGTH_SHORT).show();
+            JinToast.showAlways(this, "当前权限不支持隐藏应用");
             refresh();
             return;
         }

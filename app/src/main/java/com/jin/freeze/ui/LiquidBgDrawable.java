@@ -1,0 +1,194 @@
+package com.jin.freeze.ui;
+
+import android.content.Context;
+import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.RadialGradient;
+import android.graphics.Rect;
+import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
+
+/**
+ * 液态色光的 Drawable 形态：给 Dialog 窗口背景用。
+ * 窗口背景不参与 measure/layout，所以不会像往 decor 塞 MATCH_PARENT View 那样
+ * 把 WRAP_CONTENT 的弹窗撑成整屏高。配色/漂移与 {@link LiquidBgView} 完全同一套。
+ */
+public class LiquidBgDrawable extends Drawable {
+
+    private static final class Blob {
+        float baseX, baseY;
+        float travelX, travelY;
+        float radius;
+        float speedX, speedY;
+        float phase;
+        int color;
+        int falloff;
+        float alphaScale;
+        RadialGradient shader;
+    }
+
+    private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint blobPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Blob[] blobs;
+    private final long startTime = SystemClock.uptimeMillis();
+    private final boolean night;
+    private final Context appContext;
+
+    /** 还活着的液态 Drawable：换色光风格/形态时统一原地换色。弱引用，背景被替换后自动回收。 */
+    private static final java.util.Set<LiquidBgDrawable> LIVE =
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
+    private int width, height;
+    private boolean running;
+    /** 与 LiquidBgView 同一档：10fps 慢速漂移。 */
+    private static final long FRAME_DELAY_MS = 100;
+
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            invalidateSelf();
+            if (running) {
+                scheduleSelf(this, SystemClock.uptimeMillis() + FRAME_DELAY_MS);
+            }
+        }
+    };
+
+    public LiquidBgDrawable(Context context) {
+        appContext = context.getApplicationContext();
+        night = (context.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        rebuildBlobs();
+        LIVE.add(this);
+    }
+
+    /**
+     * 按当前流光形态 + 配色重建色团（形态切换可能改个数）。
+     * 构造与换主题/换形态共用。
+     */
+    private void rebuildBlobs() {
+        LiquidShape.Spec[] specs = LiquidShape.specs(Skin.shape(appContext));
+        int theme = Skin.theme(appContext);
+        int alpha = LiquidShape.baseAlpha(Skin.shape(appContext), night);
+        blobs = new Blob[specs.length];
+        for (int i = 0; i < specs.length; i++) {
+            LiquidShape.Spec s = specs[i];
+            Blob b = new Blob();
+            b.baseX = s.baseX;
+            b.baseY = s.baseY;
+            b.travelX = s.travelX;
+            b.travelY = s.travelY;
+            b.radius = s.radius;
+            b.speedX = s.speedX;
+            b.speedY = s.speedY;
+            b.phase = s.phase;
+            b.falloff = s.falloff;
+            b.alphaScale = s.alphaScale;
+            b.color = withAlpha(LiquidThemes.blobColor(theme, night, i % 4),
+                    Math.round(alpha * s.alphaScale));
+            blobs[i] = b;
+        }
+    }
+
+    private static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | (Math.max(0, Math.min(255, alpha)) << 24);
+    }
+
+    /** 按色团半径/衰减档重建渐变（换色/换形态/尺寸变化后必调）。 */
+    private void rebuildShaders() {
+        if (width <= 0 || blobs == null) {
+            return;
+        }
+        int theme = Skin.theme(appContext);
+        int top = LiquidThemes.bgTop(theme, night);
+        int bottom = LiquidThemes.bgBottom(theme, night);
+        bgPaint.setShader(new LinearGradient(0, 0, width * 0.42f, height,
+                top, bottom, Shader.TileMode.CLAMP));
+        for (Blob b : blobs) {
+            b.shader = LiquidShape.shader(b.radius * width, b.color, b.falloff);
+        }
+    }
+
+    /**
+     * 换色光风格 / 流光形态时原地刷新：只换颜色与布局，不动漂移时间轴。
+     * 弹窗卡片还在屏上时立刻跟着新配色走，不用关了重开。
+     */
+    public void applyTheme() {
+        rebuildBlobs();
+        rebuildShaders();
+        invalidateSelf();
+    }
+
+    /** 换色光风格/形态后，把还活着的液态 Drawable 全部原地换色（页面层走 {@link LiquidBgView#applyTheme()}）。 */
+    public static void refreshAllThemes() {
+        for (LiquidBgDrawable d : LIVE) {
+            if (d != null) {
+                d.applyTheme();
+            }
+        }
+    }
+
+    /** 启动 10fps 漂移；重复调用安全。 */
+    public void start() {
+        if (running) {
+            return;
+        }
+        running = true;
+        scheduleSelf(tick, SystemClock.uptimeMillis() + FRAME_DELAY_MS);
+        invalidateSelf();
+    }
+
+    /** 停止重绘；窗口还在时静止一帧不耗电。 */
+    public void stop() {
+        running = false;
+        unscheduleSelf(tick);
+    }
+
+    @Override
+    protected void onBoundsChange(Rect bounds) {
+        super.onBoundsChange(bounds);
+        width = bounds.width();
+        height = bounds.height();
+        rebuildShaders();
+    }
+
+    @Override
+    public void draw(Canvas canvas) {
+        if (width <= 0 || height <= 0 || blobs == null) {
+            return;
+        }
+        canvas.drawRect(0, 0, width, height, bgPaint);
+        float seconds = (SystemClock.uptimeMillis() - startTime) / 1000f;
+        for (Blob b : blobs) {
+            float x = width * (b.baseX
+                    + b.travelX * (float) Math.sin(seconds * b.speedX * 1000f + b.phase));
+            float y = height * (b.baseY
+                    + b.travelY * (float) Math.cos(seconds * b.speedY * 1000f + b.phase * 1.3f));
+            if (b.shader == null) {
+                b.shader = LiquidShape.shader(b.radius * width, b.color, b.falloff);
+            }
+            blobPaint.setShader(b.shader);
+            canvas.save();
+            canvas.translate(x, y);
+            canvas.drawCircle(0, 0, Math.max(1f, b.radius * width), blobPaint);
+            canvas.restore();
+        }
+    }
+
+    @Override
+    public void setAlpha(int alpha) {
+    }
+
+    @Override
+    public void setColorFilter(ColorFilter colorFilter) {
+    }
+
+    @Override
+    public int getOpacity() {
+        return PixelFormat.TRANSLUCENT;
+    }
+}

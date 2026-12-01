@@ -40,7 +40,7 @@ public class QuickLaunchActivity extends Activity {
                 .getBoolean("hide_toasts", false)) {
             return;
         }
-        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+        JinToast.show(this, text);
     }
 
     @Override

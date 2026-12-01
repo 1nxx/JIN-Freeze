@@ -97,7 +97,6 @@ public final class LiteDaemon {
                     root.optInt("delay", 0),
                     root.optInt("bgDelay", 0),
                     root.optBoolean("suspend", false));
-            android.util.Log.i("JinLite", "daemon 配置已更新");
         } catch (Throwable t) {
             android.util.Log.w("JinLite", "daemon 读配置失败: " + t);
         }

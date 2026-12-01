@@ -9,5 +9,10 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowBackground">@color/page_bg</item>
+        <!-- 夜间也要带这三项：同名 style 在夜间整体替换 values 版本，
+             漏掉就会退回默认浅色 Alert 主题，出现「深底 + 深字」看不见 -->
+        <item name="alertDialogTheme">@style/Theme.Jin.Alert</item>
+        <item name="android:alertDialogTheme">@style/Theme.Jin.Alert</item>
+        <item name="materialAlertDialogTheme">@style/Theme.Jin.Alert</item>
     </style>
 </resources>

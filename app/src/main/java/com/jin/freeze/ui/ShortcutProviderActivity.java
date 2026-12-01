@@ -46,8 +46,7 @@ public class ShortcutProviderActivity extends Activity {
             return;
         }
         if (!Intent.ACTION_CREATE_SHORTCUT.equals(action)) {
-            android.widget.Toast.makeText(this, "请通过桌面长按或手势工具添加快捷方式",
-                    android.widget.Toast.LENGTH_SHORT).show();
+            JinToast.show(this, "请通过桌面长按或手势工具添加快捷方式");
             finish();
             return;
         }

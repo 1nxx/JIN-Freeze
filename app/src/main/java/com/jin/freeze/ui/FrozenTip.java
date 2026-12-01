@@ -10,6 +10,8 @@ import android.view.WindowManager;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.jin.freeze.R;
+
 /**
  * 「已冻结」/「无需冻结」提示：自绘小胶囊，和搞机助手那边同一套尺寸与配色，
  * 两个应用来回切换时看得出是一家的。
@@ -132,8 +134,10 @@ public final class FrozenTip {
                     }
                 }
             } catch (Exception e) {
-                // TYPE_TOAST 被 ROM 拒绝：退回系统 Toast（仅应用在前台时可见）
-                Toast.makeText(app, text, Toast.LENGTH_SHORT).show();
+                // TYPE_TOAST 被 ROM 拒绝：退回自绘提示（同样带凚 logo），
+                // 不能用系统 Toast——Android 12 起它会在文字左边塞一个应用图标，
+                // 取不到时就显示成「未知图标」。showToastWindow 已判过 muted，这里走 showAlways
+                JinToast.showAlways(app, text);
             }
         });
         return tip;
@@ -148,7 +152,15 @@ public final class FrozenTip {
         // 与系统 Toast 同量级：14sp 正文、左右 16dp 上下 10dp，跟在别处看到的提示一样大
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         tv.setTextColor(night ? TEXT_DARK : TEXT_LIGHT);
-        // 纯文字：没有图标，文字在底板上居中
+        // 左侧贴凚 logo：用 compound drawable 而不是改成 ViewGroup，这样 Tip.setText
+        // 仍能直接改文案；drawable 必须 setBounds，否则 108dp 的 vector 会被原尺寸撑开
+        android.graphics.drawable.Drawable logo = app.getDrawable(R.drawable.ic_launcher);
+        if (logo != null) {
+            int side = dp(app, 18);
+            logo.setBounds(0, 0, side, side);
+            tv.setCompoundDrawables(logo, null, null, null);
+            tv.setCompoundDrawablePadding(dp(app, 8));
+        }
         tv.setGravity(Gravity.CENTER);
         int padH = dp(app, 16);
         int padV = dp(app, 10);

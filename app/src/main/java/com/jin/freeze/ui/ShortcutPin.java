@@ -178,14 +178,12 @@ public final class ShortcutPin {
                     if (token != null) {
                         QUEUE.clear();
                     }
-                    Toast.makeText(ctx, "请先开启「桌面快捷方式」权限",
-                            Toast.LENGTH_LONG).show();
+                    JinToast.show(ctx, "请先开启「桌面快捷方式」权限");
                     return;
                 }
             }
             if (!ShortcutManagerCompat.isRequestPinShortcutSupported(ctx)) {
-                Toast.makeText(ctx, "添加到桌面失败：当前桌面不支持固定快捷方式",
-                        Toast.LENGTH_LONG).show();
+                JinToast.show(ctx, "添加到桌面失败：当前桌面不支持固定快捷方式");
                 return;
             }
             IconCompat iconCompat = bmp != null

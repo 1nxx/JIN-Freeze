@@ -178,6 +178,11 @@ public final class AppActionSheet {
         }
         cardBg.setAlpha(bgAlpha);
         content.setBackground(cardBg);
+        // 液态皮肤：选项卡片垫上流动色光再盖玻璃（只盖玻璃 = 透明但没渲染）
+        if (Skin.liquid(c)) {
+            content.setBackground(Ui.liquidLayerBg(c, Skin.night(c),
+                    Ui.liquidGlassPct(Skin.night(c)), Ui.promptRadius(c)));
+        }
         final int radius = Ui.promptRadius(c);
         content.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override
@@ -381,6 +386,11 @@ public final class AppActionSheet {
         }
         cardBg.setAlpha(bgAlpha);
         content.setBackground(cardBg);
+        // 液态皮肤：选项卡片垫上流动色光再盖玻璃（只盖玻璃 = 透明但没渲染）
+        if (Skin.liquid(c)) {
+            content.setBackground(Ui.liquidLayerBg(c, Skin.night(c),
+                    Ui.liquidGlassPct(Skin.night(c)), Ui.promptRadius(c)));
+        }
         final int radius = Ui.promptRadius(c);
         content.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override
@@ -483,7 +493,19 @@ public final class AppActionSheet {
         }
         row.addView(label, lp);
         if (trail != null) {
-            row.addView(Ui.text(c, trail, 11, trailFg, false));
+            // 尾文字按文案固定配色：已开启/已选蓝，未开启/已关闭灰，调用方传错也兜回来
+            // 与 FreezeListActivity.okValueColor 同一口径
+            String t = trail.trim();
+            int tf = trailFg;
+            if (t.startsWith("已开启") || t.startsWith("已选") || t.equals("开启")) {
+                tf = Ui.BLUE;
+            } else if (t.startsWith("未开启") || t.startsWith("已关闭") || t.equals("关闭")) {
+                tf = Ui.TEXT_SECONDARY;
+            }
+            TextView trailView = Ui.text(c, trail, 11, tf, false);
+            // 状态值配色只认本行口径，全局壁纸 tint 不能改它
+            trailView.setTag("ok_val");
+            row.addView(trailView);
         }
         row.setOnClickListener(v -> {
             sheet.dismiss();
@@ -558,13 +580,16 @@ public final class AppActionSheet {
 
     /** 把 BottomSheet 的窗口、decor、底板全部清成透明，圆角只由内部卡片负责。 */
     public static void makeSheetTransparent(BottomSheetDialog sheet) {
+        boolean liquid = Skin.liquid(sheet.getContext());
         final android.graphics.drawable.ColorDrawable clear =
                 new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT);
         if (sheet.getWindow() != null) {
+            // 窗口底/decor 恒透明：液态色光由卡片自己的背景承担，四周不会露出一圈
             sheet.getWindow().setBackgroundDrawable(clear);
-            sheet.getWindow().setDimAmount(0.42f);
-            View decor = sheet.getWindow().getDecorView();
-            if (decor != null) decor.setBackground(clear);
+            View decor0 = sheet.getWindow().getDecorView();
+            if (decor0 != null) decor0.setBackground(clear);
+            // 液态下遮罩要轻，否则卡片下的底色全被压黑
+            sheet.getWindow().setDimAmount(liquid ? 0.12f : 0.42f);
         }
         View designSheet = sheet.findViewById(
                 com.google.android.material.R.id.design_bottom_sheet);

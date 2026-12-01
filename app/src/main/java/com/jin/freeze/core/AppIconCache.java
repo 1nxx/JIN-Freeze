@@ -93,17 +93,18 @@ public final class AppIconCache {
         return new File(dir, prefix + name + "_" + px + ".png");
     }
 
-    /** 当前取图来源：系统默认 / 当前主题图标。 */
+    /** 当前取图来源：系统默认 / 当前主题图标。
+     *  出厂默认改成「系统默认」（跟随启动器/主题实际显示的图标），更贴近用户桌面看到的样子。 */
     public static int getMode(Context c) {
         if (c == null) {
-            return MODE_SYSTEM;
+            return MODE_THEME;
         }
         try {
             int m = c.getSharedPreferences(PREFS_THEME, Context.MODE_PRIVATE)
-                    .getInt(KEY_MODE, MODE_SYSTEM);
+                    .getInt(KEY_MODE, MODE_THEME);
             return m == MODE_THEME ? MODE_THEME : MODE_SYSTEM;
         } catch (Throwable ignored) {
-            return MODE_SYSTEM;
+            return MODE_THEME;
         }
     }
 
