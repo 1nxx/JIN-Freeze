@@ -57,13 +57,20 @@ public final class JinHookConfig {
         final int bgDelaySeconds;
         /** 应用回后台定时冻结自己的标签勾选；null = 未写该字段（视为全选）。 */
         final Set<String> bgSelected;
+        /** 即停Lite 自己的标签勾选；null = 未写该字段（视为全选）。 */
+        final Set<String> tombSelected;
+        /** 不执行即停的应用（实例键）；命中则即使名单+标签也跳过即停。 */
+        final Set<String> tombExempt;
+        /** 即停Lite：进程级冻结方式（v1/v2/kill/api），空 = 未开启。 */
+        final String tombMode;
 
         Snapshot(boolean enabled, boolean lockEnabled, int lockDelaySeconds,
                  Set<String> packages, Map<String, Set<String>> tags,
                  Map<String, String> labels, Set<String> selected, Set<String> lockSelected,
                  boolean noLaunchBg, boolean silentOpen, boolean suspend,
                  Set<String> hiddenIntent, boolean bgEnabled, int bgDelaySeconds,
-                 Set<String> bgSelected) {
+                 Set<String> bgSelected, Set<String> tombSelected, Set<String> tombExempt,
+                 String tombMode) {
             this.enabled = enabled;
             this.lockEnabled = lockEnabled;
             this.lockDelaySeconds = lockDelaySeconds;
@@ -79,6 +86,9 @@ public final class JinHookConfig {
             this.bgEnabled = bgEnabled;
             this.bgDelaySeconds = bgDelaySeconds;
             this.bgSelected = bgSelected;
+            this.tombSelected = tombSelected;
+            this.tombExempt = tombExempt;
+            this.tombMode = tombMode;
         }
     }
 
@@ -210,6 +220,62 @@ public final class JinHookConfig {
         return snap != null && snap.bgEnabled;
     }
 
+    /** 即停Lite 当前选择的进程级冻结方式；空字符串 = 未开启。 */
+    public static String tombMode() {
+        Snapshot snap = snapshot();
+        return snap == null ? "" : snap.tombMode;
+    }
+
+    public static boolean tombEnabled() {
+        return !tombMode().isEmpty();
+    }
+
+    /**
+     * 即停Lite 的作用对象：名单里、标签命中、且还没被强冻结的应用。
+     * 白名单在写配置时已从 packages 剔除，这里只按名单与 tomb_tags 判断；
+     * 是否已强冻结由调用方用 JinFreeze.stronglyFrozen 再核一次。
+     */
+    public static boolean tombTarget(String pkg, int userId) {
+        if (pkg == null || pkg.isEmpty() || tombMode().isEmpty()) {
+            return false;
+        }
+        Snapshot snap = snapshot();
+        if (snap == null) {
+            return false;
+        }
+        String key = instanceKey(pkg, userId);
+        if (!snap.packages.contains(key)) {
+            if (!snap.packages.contains(pkg)) {
+                return false;
+            }
+            key = pkg;
+        }
+        if (snap.tombExempt != null
+                && (snap.tombExempt.contains(key) || snap.tombExempt.contains(pkg))) {
+            return false;
+        }
+        return passesTags(snap, key, snap.tombSelected);
+    }
+
+    /**
+     * 开机补冻盘点用：当前命中即停的实例集合（名单 + 标签 + 豁免）。
+     * 即停未开启时返回空列表；系统应用由 ProcessFreezer.freeze 内部再核并跳过。
+     */
+    public static List<Instance> tombPackages() {
+        List<Instance> instances = new ArrayList<>();
+        Snapshot snap = snapshot();
+        if (snap == null || snap.tombMode.isEmpty()) {
+            return instances;
+        }
+        for (String key : snap.packages) {
+            Instance instance = parseInstance(key);
+            if (instance != null && tombTarget(instance.pkg, instance.userId)) {
+                instances.add(instance);
+            }
+        }
+        return instances;
+    }
+
     /** 标签口径：一个都没勾不冻；包没有标签信息则不参与过滤（按名单冻结）。 */    private static boolean passesTags(Snapshot snap, String key, Set<String> selected) {
         if (selected != null && selected.isEmpty()) {
             return false;
@@ -255,6 +321,30 @@ public final class JinHookConfig {
                 android.util.Log.w("JinSwipeFreeze", "配置读取失败，沿用上次缓存: " + message);
             }
             return cached;
+        }
+    }
+
+    /**
+     * 无条件重解析一次配置：看门狗线程每 30 秒调用。
+     * 只按 mtime + 长度判断会漏掉「内容已变但长度和时间戳都没变」的写入，
+     * 这里直接重读，解析失败沿用上次成功快照，绝不把读失败当成「没开启」。
+     */
+    public static void revalidate() {
+        try {
+            File file = new File(CONFIG_PATH);
+            if (!file.exists()) {
+                return;
+            }
+            String stamp = file.lastModified() + ":" + file.length();
+            Snapshot parsed = parse(file);
+            cached = parsed;
+            cachedStamp = stamp;
+        } catch (Throwable t) {
+            String message = t.getClass().getSimpleName() + ": " + t.getMessage();
+            if (!message.equals(lastError)) {
+                lastError = message;
+                android.util.Log.w("JinSwipeFreeze", "配置复核失败，沿用上次缓存: " + message);
+            }
         }
     }
 
@@ -318,11 +408,18 @@ public final class JinHookConfig {
         Set<String> selected = readIds(root, "selected");
         Set<String> lockSelected = readIds(root, "lock_tags");
         Set<String> bgSelected = readIds(root, "bg_tags");
+        Set<String> tombSelected = readIds(root, "tomb_tags");
+        Set<String> tombExempt = readIds(root, "tomb_exempt");
         boolean noLaunchBg = root.optBoolean("no_launch_bg", false);
         boolean silentOpen = root.optBoolean("silent_open", false);
         boolean suspend = root.optBoolean("suspend", false);
         boolean bgEnabled = root.optBoolean("bg_enabled", false);
         int bgDelaySeconds = Math.max(0, Math.min(300, root.optInt("bg_delay", 0)));
+        String tombMode = root.optString("tomb_mode", "").trim();
+        if (!"v1".equals(tombMode) && !"v2".equals(tombMode)
+                && !"kill".equals(tombMode) && !"api".equals(tombMode)) {
+            tombMode = "";
+        }
         Set<String> hiddenIntent = new HashSet<>();
         JSONArray hiddenArr = root.optJSONArray("hidden");
         if (hiddenArr != null) {
@@ -338,7 +435,7 @@ public final class JinHookConfig {
                 Collections.unmodifiableMap(tags), Collections.unmodifiableMap(labels),
                 selected, lockSelected, noLaunchBg, silentOpen, suspend,
                 Collections.unmodifiableSet(hiddenIntent),
-                bgEnabled, bgDelaySeconds, bgSelected);
+                bgEnabled, bgDelaySeconds, bgSelected, tombSelected, tombExempt, tombMode);
     }
 
     /** 消除启动白底开关：配置里显式打开才生效，默认关、完全走系统默认。 */

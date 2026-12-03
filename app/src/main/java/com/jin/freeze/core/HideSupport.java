@@ -47,8 +47,9 @@ public final class HideSupport {
 
     // ---------------- 开关 ----------------
 
+    /** 隐藏应用模式默认开启；设置页不再提供开关，磁贴仍可临时关闭。 */
     public static boolean modeOn(Context c) {
-        return prefs(c).getBoolean(KEY_MODE, false);
+        return prefs(c).getBoolean(KEY_MODE, true);
     }
 
     public static void setModeOn(Context c, boolean on) {
@@ -353,6 +354,13 @@ public final class HideSupport {
             Method m = Class.forName("android.app.admin.DevicePolicyManager")
                     .getMethod("setApplicationHidden", ComponentName.class, String.class, boolean.class);
             Object changed = m.invoke(dpm, null, pkg, hidden);
+            if (!hidden) {
+                // 冻结（Dhizuku 暂停）后再隐藏时，取消隐藏只清隐藏位，
+                // FLAG_SUSPENDED 仍留在包上，打开会提示「已被工作政策禁用」，
+                // 所以取消隐藏必须顺带清一次暂停位；false 只表示状态没变化，不算失败。
+                DhizukuGate.unsuspend(c, pkg);
+                return new Result(true, "", "dhizuku", cmd);
+            }
             if (Boolean.FALSE.equals(changed)) {
                 return new Result(false, "Dhizuku 拒绝执行（检查包访问权限）", "dhizuku", cmd);
             }

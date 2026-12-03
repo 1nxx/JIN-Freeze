@@ -30,6 +30,7 @@ import android.widget.Toast;
 
 import com.jin.freeze.R;
 import com.jin.freeze.core.AppIconCache;
+import com.jin.freeze.core.AuthMode;
 import com.jin.freeze.core.DhizukuGate;
 import com.jin.freeze.core.Pinyin;
 import com.jin.freeze.core.PrivRequest;
@@ -104,6 +105,20 @@ public class AppFreezeActivity extends BaseActivity {
     private final List<App> all = new ArrayList<>();
     private final Map<String, Cell> cells = new HashMap<>();
     private final Set<String> selected = new java.util.LinkedHashSet<>();
+    /** 当前实际显示的列表（已按标签/状态/搜索过滤并排序）：图标只给这些应用解码。 */
+    private final List<App> displayed = new ArrayList<>();
+    /** 视图复用：同一应用、同一形态（列表/宫格）复用整块视图，搜索和切换筛选不再全量重建。 */
+    private final Map<String, View> cellViews = new HashMap<>();
+    private boolean cellViewsListMode;
+    /** 正在后台解码图标的实例键，避免同一张图重复提交。 */
+    private final Set<String> iconLoading = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** 搜索防抖：连续输入时只渲染最后一次，避免每个按键都重建整页。 */
+    private final Runnable searchRenderTask = this::renderCurrentQuery;
+
+    /** 按搜索框当前内容重绘（search 可能尚未初始化，统一在这里判空）。 */
+    private void renderCurrentQuery() {
+        render(search == null ? "" : search.getText().toString().trim());
+    }
 
     private LinearLayout grid;
     private EditText search;
@@ -290,7 +305,9 @@ public class AppFreezeActivity extends BaseActivity {
 
             @Override
             public void afterTextChanged(Editable s) {
-                render(s.toString().trim());
+                // 连续输入时合并成最后一次渲染，减少滚动容器整页重建的次数
+                main.removeCallbacks(searchRenderTask);
+                main.postDelayed(searchRenderTask, 80);
                 // 过滤后状态仍以系统真值重新读一次（防抖，避免每敲一个字都跑 su）
                 main.removeCallbacks(refreshTask);
                 main.postDelayed(refreshTask, 400);
@@ -315,7 +332,27 @@ public class AppFreezeActivity extends BaseActivity {
         }
         boolean list = listView();
         viewModeBtn.setImageResource(list ? R.drawable.ic_qp_grid : R.drawable.ic_view_list);
+        // 矢量图里写死的是黑色，深色模式下会看不见：这里按主题/壁纸前景色上 tint
+        viewModeBtn.setImageTintList(
+                android.content.res.ColorStateList.valueOf(Ui.wpPrimary(this)));
         viewModeBtn.setContentDescription(list ? "切换到宫格" : "切换到列表");
+        alignViewModeBtn(list);
+    }
+
+    /**
+     * 列表/宫格标识的右缘对齐列表模式应用卡片的右边缘（grid 右侧内边距 27dp）。
+     * 按钮 32dp、内边距 8dp，图形有效区 16dp；再扣掉矢量图自带的右侧留白。
+     */
+    private void alignViewModeBtn(boolean list) {
+        if (viewModeRow == null || viewModeBtn == null) {
+            return;
+        }
+        // 当前显示的是「点一下会切过去的那种视图」的标识：列表模式显示宫格标识，反之显示列表标识
+        float inkRight = list ? 22.0f : 21.3f;
+        int glyphInset = Math.round(Ui.dp(this, 16) * (24f - inkRight) / 24f);
+        int pad = Ui.dp(this, 27) - Ui.dp(this, 14) - Ui.dp(this, 8) - glyphInset
+                + Ui.dp(this, 8);   // 在右缘对齐的基础上整体内收（2dp + 再 6dp）
+        viewModeRow.setPadding(0, 0, Math.max(0, pad), 0);
     }
 
     /** 选择应用页：横幅与搜索框跟随全屏页的透明度档位（freeze_list 偏好里同一套键）。 */
@@ -872,7 +909,7 @@ public class AppFreezeActivity extends BaseActivity {
                 // 记下本次可见包数，后续轮询一旦发现变多就提示刷新
                 visibleCount = visibleNow;
                 render(search.getText().toString().trim());
-                fillIconsAsync();
+                // 图标由 render 末尾按当前显示顺序并发补入
                 // 可见包数明显少于系统真实安装数 → 「获取应用列表」没放行，才需要盯着授权；
                 // 已放行的正常入口不再做轮询，避免每次进来都反复数包拖慢速度
                 boolean permissionMissing = hasPriv
@@ -891,33 +928,36 @@ public class AppFreezeActivity extends BaseActivity {
     private final Runnable refreshTask = this::refreshFrozen;
 
     /**
-     * 列表先出、图标后补：没命中缓存的图标在后台并发解码，
-     * 完成后按实例键回填到已显示的格子上，避免一次性解码上百个图标把首屏拖慢。
+     * 列表先出、图标后补：只给当前显示的这些应用并发解码图标，按显示顺序排队，
+     * 首屏可见的格子先拿到图；已解码完的图标回填到对应格子，不整页重建。
      */
     private void fillIconsAsync() {
-        for (final App a : new ArrayList<>(all)) {
+        for (final App a : new ArrayList<>(displayed)) {
             if (a.icon != null) {
+                continue;
+            }
+            final String key = instanceKey(a.pkg, a.userId);
+            if (!iconLoading.add(key)) {
                 continue;
             }
             AppIconCache.EXEC.execute(() -> {
                 android.graphics.drawable.Drawable icon = null;
                 try {
-                    PackageInfo pi = getPackageManager().getPackageInfo(a.pkg, 0);
+                    PackageInfo pi = getPackageManager().getPackageInfo(
+                            a.pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES);
                     if (pi != null && pi.applicationInfo != null) {
                         icon = AppIconCache.load(AppFreezeActivity.this, a.pkg, pi.applicationInfo);
                     }
                 } catch (Exception ignored) {
                 }
-                if (icon == null) {
-                    return;
-                }
                 final android.graphics.drawable.Drawable loaded = icon;
                 main.post(() -> {
-                    if (isFinishing() || isDestroyed()) {
+                    iconLoading.remove(key);
+                    if (isFinishing() || isDestroyed() || loaded == null) {
                         return;
                     }
                     a.icon = loaded;
-                    Cell cell = cells.get(instanceKey(a.pkg, a.userId));
+                    Cell cell = cells.get(key);
                     if (cell != null) {
                         cell.icon.setImageDrawable(loaded);
                     }
@@ -1010,22 +1050,21 @@ public class AppFreezeActivity extends BaseActivity {
         int topPad = (pickMode ? 4 : 10) + (list ? 4 : 0);
         grid.setPadding(Ui.dp(this, list ? 26 : 22), Ui.dp(this, topPad),
                 Ui.dp(this, list ? 27 : 23), Ui.dp(this, 16));
-        // 列表/宫格标识：列表界面沿用宫格界面那一处位置，始终按宫格最后一列图标右缘对齐。
-        // 这一行本身带 14dp 父级内边距，按钮 32dp 且有 8dp 内边距，故右侧留白要减掉这 22dp。
-        if (viewModeRow != null) {
-            int availRow = getResources().getDisplayMetrics().widthPixels
-                    - Ui.dp(this, 22) - Ui.dp(this, 23);
-            int cellW = availRow / COLUMNS;
-            int inset = Ui.dp(this, 23) + Ui.dp(this, 4)
-                    + Math.max(0, (cellW - Ui.dp(this, 8) - Ui.dp(this, 46)) / 2);
-            viewModeRow.setPadding(0, 0, Math.max(0, inset - Ui.dp(this, 22)), 0);
-        }
+        // 列表/宫格标识：右缘对齐列表模式应用卡片的右边缘（不随列表/宫格切换移动）
+        alignViewModeBtn(list);
         // 名单与图标还没读完时先不显示切换标识，加载完成后再出现
         if (viewModeBtn != null) {
             viewModeBtn.setVisibility(pickMode && loaded ? View.VISIBLE : View.GONE);
         }
+        // 形态切换时两种格子结构不同，缓存作废；同形态下复用上次建好的视图
+        if (list != cellViewsListMode) {
+            cellViews.clear();
+            cellViewsListMode = list;
+        } else {
+            detachCachedViews();
+        }
         grid.removeAllViews();
-        cells.clear();
+        displayed.clear();
         if (!loaded || (loading && all.isEmpty())) {
             grid.addView(emptyText("正在读取应用列表…"));
             return;
@@ -1082,14 +1121,17 @@ public class AppFreezeActivity extends BaseActivity {
         // 切换标签、切换状态筛选都保留已选应用：不再按当前可见范围收缩 selected，
         // 顶部已选图标条始终展示全部勾选项。
         updateBatchBar();
-        if (listView()) {
+        displayed.addAll(shown);
+        if (list) {
             for (int i = 0; i < shown.size(); i++) {
-                View r = buildRow(shown.get(i));
+                View r = cellViewFor(shown.get(i));
                 if (pickMode && i == 0 && r.getLayoutParams() instanceof LinearLayout.LayoutParams) {
                     ((LinearLayout.LayoutParams) r.getLayoutParams()).topMargin = 0;
                 }
                 grid.addView(r);
             }
+            // 视图先落地，没图标的格子随后并发补图（只补当前显示的这些）
+            fillIconsAsync();
             return;
         }
         LinearLayout row = null;
@@ -1106,7 +1148,7 @@ public class AppFreezeActivity extends BaseActivity {
                 row.setLayoutParams(rlp);
                 grid.addView(row);
             }
-            row.addView(buildCell(shown.get(i)));
+            row.addView(cellViewFor(shown.get(i)));
         }
         // 最后一行补空位，保证每格宽度一致
         if (row != null) {
@@ -1119,6 +1161,38 @@ public class AppFreezeActivity extends BaseActivity {
                 }
             }
         }
+        // 视图先落地，没图标的格子随后并发补图（只补当前显示的这些）
+        fillIconsAsync();
+    }
+
+    /** 表单里的视图缓存：脱离旧父容器，稍后按新顺序重新挂上。 */
+    private void detachCachedViews() {
+        for (View v : cellViews.values()) {
+            android.view.ViewParent p = v.getParent();
+            if (p instanceof ViewGroup) {
+                ((ViewGroup) p).removeView(v);
+            }
+        }
+    }
+
+    /** 取某应用的格子视图：同形态下复用已建好的，避免搜索时整页重建。 */
+    private View cellViewFor(App a) {
+        String key = instanceKey(a.pkg, a.userId);
+        View cached = cellViews.get(key);
+        if (cached != null) {
+            Cell cell = cells.get(key);
+            if (cell != null) {
+                // 刷新时 App 对象会重建，名称、选中态和点击回调都要按最新对象重绑
+                cell.name.setText(a.label);
+                cell.root.setContentDescription(a.label);
+                bindCell(a, cell);
+                bindActions(a, cell, cell.root);
+            }
+            return cached;
+        }
+        View built = cellViewsListMode ? buildRow(a) : buildCell(a);
+        cellViews.put(key, built);
+        return built;
     }
 
     private TextView emptyText(String s) {
@@ -1338,6 +1412,17 @@ public class AppFreezeActivity extends BaseActivity {
                 } else {
                     toggle(a);
                 }
+            }
+
+            @Override
+            public boolean suspended() {
+                return a.suspended;
+            }
+
+            @Override
+            public boolean pauseFreeze() {
+                return a.userId == 0 && (DhizukuGate.only(AppFreezeActivity.this)
+                        || AuthMode.isDhizuku(AppFreezeActivity.this));
             }
 
             @Override
@@ -1860,7 +1945,8 @@ public class AppFreezeActivity extends BaseActivity {
             // 系统应用被 ROM 拦住停用时，自动降级为 pm suspend（只覆盖主用户）；
             // Dhizuku-only 没有 shell，冻结直接走暂停通道
             boolean blocked = toFreeze && a.userId == 0 && !ok
-                    && (SuspendSupport.romBlocked(r.out) || DhizukuGate.only(this));
+                    && (SuspendSupport.romBlocked(r.out)
+                    || DhizukuGate.only(this) || AuthMode.isDhizuku(this));
             PrivShell.Result failShow = r;
             if (blocked) {
                 PrivShell.Result s = SuspendSupport.suspend(this, a.pkg, a.label);
@@ -1885,6 +1971,7 @@ public class AppFreezeActivity extends BaseActivity {
                 if (!done) {
                     Ui.smallDialog(this, toFreeze ? "冻结失败" : "解冻失败",
                             a.label + "：" + (blocked && !DhizukuGate.only(this)
+                                    && !AuthMode.isDhizuku(this)
                                     ? Ui.NO_FREEZE_CHANNEL : Ui.pmReason(failR, toFreeze)), "知道了");
                     // 失败多半是没权限：顺手补一次可申请的授权
                     requestPrivAfterFail();
@@ -1980,7 +2067,8 @@ public class AppFreezeActivity extends BaseActivity {
                 // 分身实例使用带用户 ID 的 pm 命令；暂停降级暂只保留主用户路径。
                 // Dhizuku-only 没有 shell，冻结直接走暂停通道。
                 if (freeze && app.userId == 0
-                        && (SuspendSupport.romBlocked(r.out) || dhizuku)) {
+                        && (SuspendSupport.romBlocked(r.out)
+                        || dhizuku || AuthMode.isDhizuku(this))) {
                     degraded.add(pkg);
                     results.put(instanceKey(pkg, app.userId),
                             SuspendSupport.suspend(this, pkg, app.label));

@@ -56,9 +56,6 @@ final class DoLHook {
         if (args == null || args.length == 0 || args[0] == null) {
             return;
         }
-        if (!JinHookConfig.silentOpenEnabled()) {
-            return;
-        }
         Object request = args[0];
         Intent intent = (Intent) getField(request, "intent");
         if (intent == null || intent.getComponent() == null) {
@@ -68,6 +65,14 @@ final class DoLHook {
         String pkg = intent.getComponent().getPackageName();
         List<Integer> users = JinHookConfig.listedUsers(pkg);
         if (users.isEmpty()) {
+            return;
+        }
+        int targetUser = users.contains(userId) ? userId : users.get(0);
+        // 即停Lite：启动前先把冻住的进程解冻，否则被冻结进程无法响应启动
+        if (JinHookConfig.tombEnabled()) {
+            ProcessFreezer.thaw(pkg, targetUser);
+        }
+        if (!JinHookConfig.silentOpenEnabled()) {
             return;
         }
         ActivityInfo activityInfo = (ActivityInfo) getField(request, "activityInfo");
@@ -82,7 +87,6 @@ final class DoLHook {
                     // 静默打开：清标记先放行这次启动，真正解暂停放到后台线程做，
                     // 避免在 ActivityStarter 主线程同步调 PMS 造成状态不一致（resume 崩溃/重载）。
                     // 真解冻后应用是非 suspended，可正常启动与播放。
-                    int targetUser = users.contains(userId) ? userId : users.get(0);
                     JinFreeze.unfreezeNowAsync(pkg, targetUser);
                     kit.log("静默打开解暂停: " + pkg);
                 }
@@ -90,7 +94,6 @@ final class DoLHook {
             return;
         }
         // 解析不到 ActivityInfo：多半是 disable-user 冻结，先启用再重新解析
-        int targetUser = users.contains(userId) ? userId : users.get(0);
         kit.log("DoL 解冻并重新解析: " + pkg + " user=" + targetUser);
         JinFreeze.unfreezeNow(pkg, targetUser);
         long deadline = SystemClock.elapsedRealtime() + ENABLE_TIMEOUT_MS;

@@ -157,13 +157,29 @@ public final class DhizukuGate {
     }
 
     /**
-     * 本机唯一可用的冻结通道是否就是 Dhizuku（无 root/Shizuku 且已授权）。
-     * 此时「冻结」自动降级为暂停语义。
+     * 当前是否该走 Dhizuku 通道。
+     * - 手动选了 Dhizuku：只要还授权就只走 Dhizuku；明确被撤销/卸载才回退自动。
+     * - 自动：仅在 root/Shizuku 都不可用时才兜底。
      */
     public static boolean only(Context c) {
         remember(c);
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && PrivShell.mode() == PrivShell.Mode.NONE
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return false;
+        }
+        String pref = AuthMode.get(c);
+        if (AuthMode.DHIZUKU.equals(pref)) {
+            if (!installed(c) || !authorized(c)) {
+                AuthMode.set(c, AuthMode.AUTO);
+                AuthMode.noteFallback();
+            } else {
+                // 服务临时连不上时保留手动选择，避免开机瞬间误切回其它通道
+                return ready();
+            }
+        }
+        if (!AuthMode.AUTO.equals(AuthMode.get(c))) {
+            return false;
+        }
+        return PrivShell.mode() == PrivShell.Mode.NONE
                 && authorized(c)
                 && ready();
     }
@@ -239,7 +255,10 @@ public final class DhizukuGate {
             return null;
         }
         try {
-            ApplicationInfo ai = appCtx.getPackageManager().getApplicationInfo(pkg, 0);
+            // 隐藏的应用在默认查询里等同未安装，必须带 MATCH_UNINSTALLED_PACKAGES 才能读到暂停位；
+            // 否则隐藏后会读成 null，刷新时把暂停缓存清掉，暂停标就退回雪花。
+            ApplicationInfo ai = appCtx.getPackageManager().getApplicationInfo(pkg,
+                    PackageManager.MATCH_UNINSTALLED_PACKAGES);
             return (ai.flags & ApplicationInfo.FLAG_SUSPENDED) != 0;
         } catch (Throwable t) {
             return null;

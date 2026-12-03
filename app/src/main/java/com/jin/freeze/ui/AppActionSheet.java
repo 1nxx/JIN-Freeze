@@ -81,6 +81,21 @@ public final class AppActionSheet {
             // 默认空实现：不涉及白名单的页面不用 override
         }
 
+        /** 是否显示即停豁免入口：只有冻结列表且即停Lite已开启时 override 返回 true。 */
+        default boolean tombExemptEnabled() {
+            return false;
+        }
+
+        /** 当前应用是否在不执行即停名单里：决定显示「执行即停机制」还是「不执行即停机制」。 */
+        default boolean tombExempt() {
+            return false;
+        }
+
+        /** 加入或移出即停豁免名单（按当前状态取反）。 */
+        default void toggleTombExempt() {
+            // 默认空实现：未开启即停Lite的页面不用 override
+        }
+
         /** 是否显示「快捷移除图标」：只有半屏面板需要。 */
         default boolean quickRemoveEnabled() {
             return false;
@@ -113,6 +128,16 @@ public final class AppActionSheet {
 
         /** 当前是否真的处于系统隐藏态（区别于普通冻结）。 */
         default boolean hidden() {
+            return false;
+        }
+
+        /** 当前应用是否处于系统暂停态（suspend）：决定显示「解冻」还是「取消暂停」。 */
+        default boolean suspended() {
+            return false;
+        }
+
+        /** 冻结这个应用时是否走暂停通道：决定未冻结时显示「冻结」还是「暂停」。 */
+        default boolean pauseFreeze() {
             return false;
         }
 
@@ -218,8 +243,21 @@ public final class AppActionSheet {
 
         addItem(c, content, sheet, R.drawable.ic_action_run, "运行", actions::run, fg, iconFg);
         boolean hidden = actions.hidden();
-        addItem(c, content, sheet, frozen ? R.drawable.ic_sc_unfreeze : R.drawable.ic_sc_fab_freeze,
-                frozen ? "解冻" : "冻结", actions::toggleFreeze, fg, iconFg);
+        boolean suspended = actions.suspended();
+        // 文案跟着这个应用实际走的方式：暂停通道用「暂停 / 取消暂停」，停用通道用「冻结 / 解冻」
+        int freezeIcon;
+        String freezeText;
+        if (frozen) {
+            freezeIcon = suspended ? R.drawable.ic_qp_pause : R.drawable.ic_sc_unfreeze;
+            freezeText = suspended ? "取消暂停" : "解冻";
+        } else if (actions.pauseFreeze()) {
+            freezeIcon = R.drawable.ic_qp_pause;
+            freezeText = "暂停";
+        } else {
+            freezeIcon = R.drawable.ic_sc_fab_freeze;
+            freezeText = "冻结";
+        }
+        addItem(c, content, sheet, freezeIcon, freezeText, actions::toggleFreeze, fg, iconFg);
         // 隐藏与冻结/解冻相互独立：开了隐藏模式，或当前就是隐藏态时，额外给一行
         if (actions.hideMode() || hidden) {
             // 与快面板「隐藏应用」同一套机器人图标：隐藏带斜杠、取消隐藏不带斜杠
@@ -257,6 +295,14 @@ public final class AppActionSheet {
                     inWhite ? "移出白名单" : "添加到白名单",
                     actions::toggleWhitelist, fg, iconFg);
         }
+        // 即停Lite：未豁免时给「不执行即停机制」，已豁免时给「执行即停机制」，只显示适用的一项
+        if (actions.tombExemptEnabled()) {
+            boolean exempt = actions.tombExempt();
+            addItem(c, content, sheet,
+                    exempt ? R.drawable.ic_tomb_action_on : R.drawable.ic_tomb_action_off,
+                    exempt ? "执行即停机制" : "不执行即停机制",
+                    actions::toggleTombExempt, fg, iconFg);
+        }
         // 批量移除应用（原快捷移除）：半屏专属，放在「从列表移除」上面，
         // 打开后图标常驻红标、底部冻结按钮变成「完成」勾选
         if (actions.quickRemoveEnabled()) {
@@ -268,7 +314,8 @@ public final class AppActionSheet {
         if (actions.listRemoveEnabled() && actions.inList()) {
             addItem(c, content, sheet, R.drawable.ic_minus, "从列表移除",
                     actions::removeFromList, fg, iconFg);
-            addItem(c, content, sheet, R.drawable.ic_action_circle_unlock, "移除列表并解冻",
+            addItem(c, content, sheet, R.drawable.ic_action_circle_unlock,
+                    suspended ? "移除列表并取消暂停" : "移除列表并解冻",
                     actions::removeAndUnfreeze, fg, iconFg);
         }
 

@@ -199,12 +199,59 @@
             <!-- 全屏底栏分割线：与半屏底栏上沿的 1px 细线完全一致；
                  分割线下方不再单独铺底衬，直接透出页面背景，调到任何透明度都与列表区一致 -->
             <View
+                android:id="@+id/full_inner_divider"
                 android:layout_width="match_parent"
                 android:layout_height="1px"
                 android:layout_gravity="bottom"
                 android:layout_marginBottom="54dp"
                 android:background="@color/divider" />
         </FrameLayout>
+
+        <!-- 「半屏式」全屏风格才显示的底栏：与半屏 panel_bottom_bar 同款，左边添加应用、右边布局设置 -->
+        <View
+            android:id="@+id/full_bar_divider"
+            android:layout_width="match_parent"
+            android:layout_height="1px"
+            android:background="@color/divider"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/full_bottom_bar"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:visibility="gone">
+
+            <ImageButton
+                android:id="@+id/full_bottom_search"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="添加应用"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_search_plus"
+                android:tint="@color/text_secondary" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/full_bottom_layout"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="布局设置"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_settings"
+                android:tint="@color/text_secondary" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- 全屏空态：名单为空时居中提示，添加入口在右上角「+」，不再显示按钮 -->
@@ -237,6 +284,7 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/empty_hint"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="11dp"

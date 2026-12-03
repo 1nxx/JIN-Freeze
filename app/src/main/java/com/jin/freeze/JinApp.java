@@ -2,6 +2,7 @@ package com.jin.freeze;
 
 import android.app.Application;
 
+import com.jin.freeze.core.AuthMode;
 import com.jin.freeze.core.PrivShell;
 import com.jin.freeze.core.ShortcutSync;
 
@@ -35,6 +36,8 @@ public class JinApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        AuthMode.init(this);
+        PrivShell.init(this);
         ShortcutSync.publish(this);
         // 「去 debug 痕迹」也包括设备侧：旧调试版曾往偏好写 zz_dbg_*，当前代码已不再写，
         // 升级后一次性清掉这些键（仅清明确登记过的调试键，不动用户数据）

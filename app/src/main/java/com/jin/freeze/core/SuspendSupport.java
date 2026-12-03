@@ -68,6 +68,10 @@ public final class SuspendSupport {
         if (DhizukuGate.only(c)) {
             return DhizukuGate.suspend(c, pkg, label);
         }
+        // 手动选了 Dhizuku 时不允许悄悄改用 Shizuku 对话框通道
+        if (AuthMode.isDhizuku(c)) {
+            return new PrivShell.Result(-1, "Dhizuku 暂不可用，请重新授权", false);
+        }
         if (PrivShell.rootLike() && rootSuspend(c, pkg, label)) {
             return new PrivShell.Result(0, "", false);
         }
@@ -307,6 +311,9 @@ public final class SuspendSupport {
     public static PrivShell.Result unsuspend(String pkg) {
         if (dhizukuOnly()) {
             return DhizukuGate.unsuspend(appCtx, pkg);
+        }
+        if (AuthMode.isDhizuku(appCtx)) {
+            return new PrivShell.Result(-1, "Dhizuku 暂不可用，请重新授权", false);
         }
         PrivShell.Result r = PrivShell.exec("pm unsuspend --user 0 " + pkg, 20);
         if (r.out == null || !r.out.contains("new suspended state: true")) {
@@ -557,6 +564,62 @@ public final class SuspendSupport {
             return null;
         }
         return parseTruth(r.out);
+    }
+
+    /**
+     * 批量读暂停的创建者：包名 → suspendingPackage。
+     * 系统只允许 suspendingPackage 相同的调用撤销暂停，切权失败时要靠它告诉用户
+     * 这个暂停是 Dhizuku、Shell 还是凚身份留下的。读不到的不放进结果。
+     */
+    public static Map<String, String> suspendersAmong(Collection<String> pkgs) {
+        Map<String, String> out = new HashMap<>();
+        if (pkgs == null || pkgs.isEmpty()) {
+            return out;
+        }
+        StringBuilder cmd = new StringBuilder();
+        for (String p : pkgs) {
+            if (p == null || !p.matches("[A-Za-z0-9._]+")) {
+                continue;
+            }
+            cmd.append("echo -n '").append(p).append(" '; ")
+                    .append("dumpsys package ").append(p)
+                    .append(" 2>/dev/null | grep -m1 'suspendingPackage=' || true; ");
+        }
+        if (cmd.length() == 0) {
+            return out;
+        }
+        PrivShell.Result r = PrivShell.exec(cmd.toString(),
+                Math.max(20, 8 + pkgs.size() * 2));
+        if (r == null || r.out == null) {
+            return out;
+        }
+        for (String line : r.out.split("\n")) {
+            String t = line.trim();
+            int sp = t.indexOf(' ');
+            if (sp <= 0) {
+                continue;
+            }
+            String pkg = t.substring(0, sp);
+            String rest = t.substring(sp + 1);
+            int idx = rest.indexOf("suspendingPackage=");
+            if (idx < 0) {
+                continue;
+            }
+            String v = rest.substring(idx + "suspendingPackage=".length()).trim();
+            int gt = v.indexOf('>');
+            if (gt >= 0) {
+                v = v.substring(gt + 1);
+            }
+            int sp2 = v.indexOf(' ');
+            if (sp2 > 0) {
+                v = v.substring(0, sp2);
+            }
+            v = v.trim();
+            if (!v.isEmpty() && !"null".equals(v)) {
+                out.put(pkg, v);
+            }
+        }
+        return out;
     }
 
     /** 拼「echo 包名 + dumpsys 暂停字段」脚本；没有合法包名时返回 null。 */

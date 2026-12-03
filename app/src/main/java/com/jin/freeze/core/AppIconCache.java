@@ -63,9 +63,21 @@ public final class AppIconCache {
             };
 
     /** 图标解码线程池：单个图标解码约 5~20ms，多个并发能明显缩短首屏等待。 */
-    public static final ExecutorService EXEC = Executors.newFixedThreadPool(3, r -> {
-        Thread t = new Thread(r, "jin-icon");
-        t.setPriority(Thread.NORM_PRIORITY - 1);
+    public static final ExecutorService EXEC = Executors.newFixedThreadPool(
+            Math.max(2, Math.min(5, Runtime.getRuntime().availableProcessors())), r -> {
+                Thread t = new Thread(r, "jin-icon");
+                t.setPriority(Thread.NORM_PRIORITY - 1);
+                return t;
+            });
+
+    /**
+     * 磁盘写入单独一条线程：图标解码是纯内存操作，PNG 压缩写文件却会占满 CPU。
+     * 两者混在一个池里时，首屏的后几十个图标会被前面的压缩写拖慢。
+     */
+    private static final ExecutorService DISK_WRITER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "jin-icon-disk");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.setDaemon(true);
         return t;
     });
 
@@ -186,9 +198,9 @@ public final class AppIconCache {
             if (bmp != null) {
                 CACHE.put(k, bmp);
                 final Bitmap store = bmp;
-                // 磁盘缓存放到图标线程池异步写：首次授权后一次要落几百个图标，
+                // 磁盘缓存放到独立写线程：首次授权后一次要落几百个图标，
                 // 同步压缩写文件会把列表拖慢好几秒
-                EXEC.execute(() -> writeDisk(c, pkg, px, store));
+                DISK_WRITER.execute(() -> writeDisk(c, pkg, px, store));
             }
             return d;
         } catch (Exception e) {
@@ -387,18 +399,26 @@ public final class AppIconCache {
         return sb.toString();
     }
 
-    /** ColorOS / Oplus：系统设置里当前选中的第三方图标包包名。 */
+    /** ColorOS / Oplus：系统设置里当前选中的第三方图标包包名（进程内缓存，换主题时清空）。 */
+    private static volatile String sysPackCached;
+    private static volatile boolean sysPackLoaded;
+
     private static String systemIconPack(Context c) {
+        if (sysPackLoaded) {
+            return sysPackCached;
+        }
+        String value = null;
         try {
             String p = Settings.System.getString(c.getContentResolver(), "icon_pack_name");
-            if (p == null) {
-                return null;
+            if (p != null) {
+                p = p.trim();
+                value = p.isEmpty() ? null : p;
             }
-            p = p.trim();
-            return p.isEmpty() ? null : p;
         } catch (Throwable ignored) {
-            return null;
         }
+        sysPackCached = value;
+        sysPackLoaded = true;
+        return value;
     }
 
     /** 用户手动指定的图标包；null 表示跟随系统 icon_pack_name。 */
@@ -487,59 +507,96 @@ public final class AppIconCache {
 
     private static Drawable iconPackIcon(Context c, String pkg) {
         String pack = activeIconPack(c);
-        diag("iconPackIcon pkg=" + pkg + " icon_pack_name=" + pack);
+        final boolean dbg = diagActive;
+        if (dbg) {
+            diag("iconPackIcon pkg=" + pkg + " icon_pack_name=" + pack);
+        }
         if (pack == null || pack.equals(c.getPackageName())) {
-            diag("  → 跳过（图标包未设置或自身）");
+            if (dbg) {
+                diag("  → 跳过（图标包未设置或自身）");
+            }
             return null;
         }
         try {
-            Context pc = c.createPackageContext(pack, Context.CONTEXT_IGNORE_SECURITY);
-            diag("  → createPackageContext OK: " + pc);
+            Context pc = packContext(c, pack);
+            if (dbg) {
+                diag("  → createPackageContext OK: " + pc);
+            }
             ensurePackMap(pc, pack);
             Map<String, String> map = packMap;
             String name = map == null ? null : map.get(pkg);
             if (name == null) {
                 // 兜底：图标包里常用「包名把点换成下划线」命名
                 name = pkg.replace('.', '_');
-                diag("  → map 未命中，兜底 name=" + name);
-            } else {
+                if (dbg) {
+                    diag("  → map 未命中，兜底 name=" + name);
+                }
+            } else if (dbg) {
                 diag("  → map 命中 name=" + name);
             }
             Resources r = pc.getResources();
             int id = packDrawableId(r, pack, name);
-            diag("  → drawableId=" + id);
+            if (dbg) {
+                diag("  → drawableId=" + id);
+            }
             if (id == 0) {
                 return null;
             }
             return r.getDrawable(id, c.getTheme());
         } catch (Throwable t) {
-            diag("  → createPackageContext 失败: " + t);
+            if (dbg) {
+                diag("  → createPackageContext 失败: " + t);
+            }
             return null;
         }
     }
 
     private static volatile String packMapPkg;
     private static volatile Map<String, String> packMap;
+    /** 图标包 Context 缓存：createPackageContext 每次要解析一遍对方包，逐个图标调用非常慢。 */
+    private static volatile Context packCtx;
+    private static volatile String packCtxPkg;
     /** 诊断日志：diagnostics 调用时重置，图标包解析关键步骤往里 append。 */
     private static volatile StringBuilder diagLog = new StringBuilder();
+    /** 只有正在导出诊断包时才收集日志；平时逐图标拼字符串会明显拖慢解码。 */
+    private static volatile boolean diagActive;
 
     /** 诊断包导出前先调这个，再跑 loadThemed / systemDrawable，完事后用 {@link #takeDiagLog} 取。 */
     public static void startDiag() {
         diagLog = new StringBuilder();
+        diagActive = true;
     }
 
     public static String takeDiagLog() {
+        diagActive = false;
         StringBuilder sb = diagLog;
         diagLog = new StringBuilder();
-        return sb.toString();
+        return sb == null ? "" : sb.toString();
     }
 
     private static void diag(String msg) {
+        if (!diagActive) {
+            return;
+        }
         StringBuilder sb = diagLog;
         if (sb == null) {
             return;
         }
         sb.append(msg).append('\n');
+    }
+
+    /** 复用图标包的 Context/Resources，避免每取一张图都重新 createPackageContext。 */
+    private static Context packContext(Context c, String pack) throws Exception {
+        Context cached = packCtx;
+        if (cached != null && pack.equals(packCtxPkg)) {
+            return cached;
+        }
+        Context base = c.getApplicationContext();
+        Context pc = (base == null ? c : base)
+                .createPackageContext(pack, Context.CONTEXT_IGNORE_SECURITY);
+        packCtx = pc;
+        packCtxPkg = pack;
+        return pc;
     }
 
     /** 解析图标包的 appfilter.xml（标准图标包）与 allApps.xml（OPPO 图标包）。 */
@@ -850,6 +907,11 @@ public final class AppIconCache {
     /** 安装/卸载应用后清一遍，避免拿到旧图标。 */
     public static void clear(Context c) {
         CACHE.evictAll();
+        // 系统图标包/图标包 Context 跟着主题一起失效，下次取图重新解析
+        sysPackLoaded = false;
+        sysPackCached = null;
+        packCtx = null;
+        packCtxPkg = null;
         File dir = new File(c.getCacheDir(), DIR_NAME);
         File[] files = dir.listFiles();
         if (files != null) {

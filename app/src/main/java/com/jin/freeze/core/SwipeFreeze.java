@@ -53,6 +53,12 @@ public final class SwipeFreeze {
     public static final String KEY_SILENT_OPEN = "silent_open_enabled";
     /** 冻结方式：保留桌面图标（转暂停）。划卡/锁屏也必须跟着用 suspend，否则直接停用会让图标消失。 */
     public static final String KEY_KEEP_ICON = "keep_launcher_icon";
+    /** 即停Lite：进程级冻结方式（v1/v2/kill/api），空 = 未开启；只作用于列表里未冻结的应用。 */
+    public static final String KEY_TOMB_MODE = "tomb_mode";
+    /** 即停Lite 自己的标签过滤（与划卡/锁屏/后台互不影响）。 */
+    public static final String KEY_TOMB_TAGS = "tomb_tags";
+    /** 不执行即停的应用（实例键）：即使命中名单与标签，也不做即停冻结。 */
+    public static final String KEY_TOMB_EXEMPT = "tomb_exempt";
     public static final int LOCK_DELAY_MAX = 300;
     /** 默认「立即冻结」 */
     public static final int LOCK_DELAY_DEFAULT = 0;
@@ -61,6 +67,8 @@ public final class SwipeFreeze {
     public static final String ACTION_STATUS_PONG = "com.jin.freeze.action.STATUS_PONG";
     /** pong 里的附加项：模块已把系统预启动动画的白/黑底板透明化，页面不用再套冷启动遮罩。 */
     public static final String EXTRA_PRESTARTUP_FIXED = "prestartup_fixed";
+    /** ping 里的附加项：请求模块清掉该应用的解冻计数（「忽略且重新测算」）。 */
+    public static final String EXTRA_THAW_CLEAR_KEY = "thaw_clear_key";
     public static final String KEY_PKGS = "pkgs";
     public static final String KEY_TABS = "tabs";
     public static final String KEY_APP_TABS = "app_tabs";
@@ -186,6 +194,52 @@ public final class SwipeFreeze {
     /** 保留桌面图标（转暂停）：划卡/锁屏冻结也要走 suspend，与列表的冻结方式保持一致。 */
     public static boolean keepLauncherIcon(Context context) {
         return prefs(context).getBoolean(KEY_KEEP_ICON, false);
+    }
+
+    /** 即停Lite：进程级冻结方式，空字符串 = 未开启。 */
+    public static String tombMode(Context context) {
+        String mode = prefs(context).getString(KEY_TOMB_MODE, "");
+        if (mode == null) {
+            return "";
+        }
+        mode = mode.trim();
+        if ("v1".equals(mode) || "v2".equals(mode) || "kill".equals(mode) || "api".equals(mode)) {
+            return mode;
+        }
+        return "";
+    }
+
+    public static void setTombMode(Context context, String mode) {
+        String value = mode == null ? "" : mode.trim();
+        if (!"v1".equals(value) && !"v2".equals(value)
+                && !"kill".equals(value) && !"api".equals(value)) {
+            value = "";
+        }
+        prefs(context).edit().putString(KEY_TOMB_MODE, value).apply();
+    }
+
+    /** 即停Lite 的标签过滤；null = 从未改过，按「全选」处理。 */
+    public static Set<String> tombSelectedTags(Context context) {
+        if (!prefs(context).contains(KEY_TOMB_TAGS)) {
+            return null;
+        }
+        Set<String> raw = prefs(context).getStringSet(KEY_TOMB_TAGS, null);
+        return raw == null ? null : new HashSet<>(raw);
+    }
+
+    public static void setTombSelectedTags(Context context, Set<String> ids) {
+        prefs(context).edit().putStringSet(KEY_TOMB_TAGS, new HashSet<>(ids)).apply();
+    }
+
+    /** 不执行即停的应用（实例键）；默认空集合。 */
+    public static Set<String> tombExemptKeys(Context context) {
+        Set<String> raw = prefs(context).getStringSet(KEY_TOMB_EXEMPT, null);
+        return raw == null ? new HashSet<>() : new HashSet<>(raw);
+    }
+
+    public static void setTombExemptKeys(Context context, Set<String> keys) {
+        Set<String> value = keys == null ? new HashSet<>() : new HashSet<>(keys);
+        prefs(context).edit().putStringSet(KEY_TOMB_EXEMPT, value).apply();
     }
 
     /** null = 用户从未改过勾选，按「全选」处理（与默认全勾选一致）。 */
@@ -346,6 +400,8 @@ public final class SwipeFreeze {
         Set<String> selected = selectedTags(context);
         Set<String> lockSelected = lockSelectedTags(context);
         Set<String> bgSelected = bgSelectedTags(context);
+        Set<String> tombSelected = tombSelectedTags(context);
+        Set<String> tombExempt = tombExemptKeys(context);
 
         // 白名单里的实例任何冻结通道都不冻：按实例键精确剔除，主用户与分身互不牵连
         Set<String> white = Whitelist.enabled(context)
@@ -373,6 +429,8 @@ public final class SwipeFreeze {
             root.put("silent_open", silentOpenEnabled(context));
             // 保留桌面图标（转暂停）：划卡/锁屏冻结也必须用 suspend，不能 disable
             root.put("suspend", keepLauncherIcon(context));
+            // 即停Lite：未冻结应用按该方式做进程级冻结（保留进程），空 = 不启用
+            root.put("tomb_mode", tombMode(context));
             // 用户标记隐藏的实例键：划卡/锁屏遇到它们改走「隐藏」，不再做冻结。
             // 白名单里的隐藏项不写：白名单允许隐藏，但不允许冻结/重新隐藏（与列表一致）
             Set<String> hiddenKeys = new TreeSet<>(HideSupport.hiddenIntentKeys(context));
@@ -411,6 +469,11 @@ public final class SwipeFreeze {
             if (bgSelected != null) {
                 root.put("bg_tags", new JSONArray(bgSelected));
             }
+            if (tombSelected != null) {
+                root.put("tomb_tags", new JSONArray(tombSelected));
+            }
+            // 不执行即停的应用：与设置页、快面板共用同一份实例键
+            root.put("tomb_exempt", new JSONArray(tombExempt));
         } catch (Exception ignored) {
         }
         return root.toString();
@@ -422,6 +485,19 @@ public final class SwipeFreeze {
         JinApp.IO.execute(() -> sync(app));
         // 名单/标签/开关的任何变更都顺带推给 Shizuku 通道（未启用时内部直接跳过）
         ShizukuLite.syncAsync(app);
+    }
+
+    /**
+     * 通知模块清掉某个应用的解冻统计（内存 + 落盘），用户选择「忽略且重新测算」时调用。
+     * 复用已有的 ping 广播通道，模块在 system_server 收到后转给看门狗线程处理。
+     */
+    public static void clearThawStats(Context context, String key) {
+        if (key == null || key.isEmpty()) {
+            return;
+        }
+        Intent intent = new Intent(ACTION_STATUS_PING).setPackage("android");
+        intent.putExtra(EXTRA_THAW_CLEAR_KEY, key);
+        context.sendBroadcast(intent);
     }
 
     /**

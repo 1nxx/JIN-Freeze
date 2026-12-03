@@ -26,6 +26,8 @@ final class LockFreezeHook {
     private static final String ACTION_ALARM = "com.jin.freeze.action.LOCK_FREEZE_ALARM";
     private static final String ACTION_STATUS_PING = "com.jin.freeze.action.STATUS_PING";
     private static final String ACTION_STATUS_PONG = "com.jin.freeze.action.STATUS_PONG";
+    /** 与 App 侧 SwipeFreeze.EXTRA_THAW_CLEAR_KEY 一致：ping 里带这个键就清对应应用的解冻统计。 */
+    private static final String EXTRA_THAW_CLEAR_KEY = "thaw_clear_key";
     private static final int REQUEST_CODE = 0x51F;
     private static final int MAX_ATTEMPTS = 240;
 
@@ -75,6 +77,11 @@ final class LockFreezeHook {
         public void onReceive(Context context, Intent intent) {
             if (!ACTION_STATUS_PING.equals(intent.getAction())) {
                 return;
+            }
+            // 「忽略且重新测算」：清内存计数并立即重写统计文件，交给看门狗线程做，避免占用主线程
+            String clearKey = intent.getStringExtra(EXTRA_THAW_CLEAR_KEY);
+            if (clearKey != null && !clearKey.isEmpty()) {
+                ProcessFreezer.postDelayed(() -> ThawStats.clear(clearKey), 0);
             }
             Intent reply = new Intent(ACTION_STATUS_PONG)
                     .setPackage("com.jin.freeze")
@@ -181,6 +188,16 @@ final class LockFreezeHook {
     private static void onUnlocked() {
         locked = false;
         cancelAlarm("解锁取消未到点的定时冻结");
+        // 开机盘点可能在应用自启前就跑完了：解锁后再补一次（每次开机最多一次）
+        try {
+            ProcessFreezer.requestUnlockSweep();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 当前是否已解锁（灭屏后、解锁前为 false）。 */
+    static boolean isUnlocked() {
+        return !locked;
     }
 
     private static void onAlarmFired() {

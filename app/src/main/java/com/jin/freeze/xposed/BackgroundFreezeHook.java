@@ -66,9 +66,9 @@ final class BackgroundFreezeHook {
     private BackgroundFreezeHook() {
     }
 
-    /** 后台定时冻结关着：回调直接短路，不反射、不排队，避免空转发热。 */
+    /** 后台定时冻结与即停Lite 都没开：回调直接短路，不反射、不排队，避免空转发热。 */
     private static boolean inactive() {
-        return !JinHookConfig.bgEnabled();
+        return !JinHookConfig.bgEnabled() && !JinHookConfig.tombEnabled();
     }
 
     static synchronized void install(ClassLoader classLoader, HookKit kit) {
@@ -300,7 +300,8 @@ final class BackgroundFreezeHook {
         String key = keyOf(pkg, user);
         cancelPending(key);
         FOREGROUND.remove(key);
-        if (!JinHookConfig.bgFreezeTarget(pkg, user)) {
+        boolean tomb = JinHookConfig.tombEnabled() && JinHookConfig.tombTarget(pkg, user);
+        if (!tomb && !JinHookConfig.bgFreezeTarget(pkg, user)) {
             log("划掉跳过（不在范围） " + key);
             return;
         }
@@ -311,14 +312,24 @@ final class BackgroundFreezeHook {
             return;
         }
         LAST_FROZEN.put(key, now);
-        log("划掉立即暂停 " + key);
-        JinFreeze.freezeSuspended(pkg, "bg-swipe", user);
+        if (tomb) {
+            log("划掉即停冻结 " + key);
+            JinFreeze.freeze(pkg, "swipe-tomb", user);
+        } else {
+            log("划掉立即暂停 " + key);
+            JinFreeze.freezeSuspended(pkg, "bg-swipe", user);
+        }
     }
 
-    /** 实例进入前台：清掉还没到点的冻结。 */
+    /** 实例进入前台：清掉还没到点的冻结，并把即停Lite 冻住的进程解冻。 */
     private static void markForeground(String key) {
         FOREGROUND.add(key);
         cancelPending(key);
+        if (key != null && JinHookConfig.tombEnabled()) {
+            final String pkg = pkgOf(key);
+            final int user = userOf(key);
+            post(() -> ProcessFreezer.thaw(pkg, user));
+        }
     }
 
     private static void cancelPending(String key) {
@@ -342,11 +353,14 @@ final class BackgroundFreezeHook {
         if (PENDING.containsKey(key) || PENDING.size() >= MAX_PENDING) {
             return;
         }
-        if (!JinHookConfig.bgFreezeTarget(pkg, userId)) {
+        final boolean tomb = JinHookConfig.tombEnabled()
+                && JinHookConfig.tombTarget(pkg, userId);
+        if (!tomb && !JinHookConfig.bgFreezeTarget(pkg, userId)) {
             log("跳过（不在范围） " + key);
             return;
         }
-        final int delay = JinHookConfig.bgDelaySeconds();
+        // 即停Lite 到后台立即处理；后台定时冻结按用户设定的延时
+        final int delay = tomb ? 0 : JinHookConfig.bgDelaySeconds();
         final Runnable task = () -> {
             PENDING.remove(key);
             try {
@@ -354,7 +368,15 @@ final class BackgroundFreezeHook {
                     log("到点跳过（已回前台） " + key);
                     return;
                 }
-                if (!JinHookConfig.bgFreezeTarget(pkg, userId)) {
+                boolean nowTomb = JinHookConfig.tombEnabled()
+                        && JinHookConfig.tombTarget(pkg, userId);
+                if (nowTomb) {
+                    // 已经强冻结的应用不归即停Lite 管（雪花状态保持原样）
+                    if (JinFreeze.stronglyFrozen(pkg, userId)) {
+                        log("到点跳过（已强冻结） " + key);
+                        return;
+                    }
+                } else if (!JinHookConfig.bgFreezeTarget(pkg, userId)) {
                     log("到点跳过（不在范围） " + key);
                     return;
                 }
@@ -365,9 +387,9 @@ final class BackgroundFreezeHook {
                     return;
                 }
                 LAST_FROZEN.put(key, now);
-                log("到点暂停 " + key + " 延时");
-                // 跟随当前模式（暂停/冻结/隐藏），由 freezeOne 决定
-                JinFreeze.freeze(pkg, "bg", userId);
+                log((nowTomb ? "到点即停冻结 " : "到点暂停 ") + key + " 延时");
+                // 即停Lite 时 freezeOne 内部会走进程级冻结，其余情况跟随当前模式
+                JinFreeze.freeze(pkg, nowTomb ? "bg-tomb" : "bg", userId);
             } catch (Throwable t) {
                 log("执行失败 " + key + "：" + t);
             }
@@ -453,6 +475,12 @@ final class BackgroundFreezeHook {
     private static String pkgOf(String key) {
         int at = key.lastIndexOf('@');
         return at > 0 ? key.substring(0, at) : key;
+    }
+
+    /** 当前栈顶包名；读不到返回 null。开机补冻盘点用它跳过前台应用。 */
+    static String foregroundPkg() {
+        String key = currentTopKey();
+        return key == null ? null : pkgOf(key);
     }
 
     private static int userOf(String key) {

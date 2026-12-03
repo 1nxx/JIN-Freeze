@@ -1,5 +1,6 @@
 package com.jin.freeze.core;
 
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.SystemClock;
 
@@ -45,8 +46,16 @@ public final class PrivShell {
     private static volatile long failedAt;
     private static volatile Result last;
     private static volatile boolean detecting;
+    private static volatile Context appCtx;
 
     private PrivShell() {
+    }
+
+    /** 记下应用上下文：手动 Shizuku 判断安装状态时要用。 */
+    public static void init(Context c) {
+        if (c != null) {
+            appCtx = c.getApplicationContext();
+        }
     }
 
     /** 已探测到的通道；未探测过返回 null（UI 用，不触发阻塞探测）。 */
@@ -93,6 +102,12 @@ public final class PrivShell {
 
     /** force=true：忽略已有结果立即重测（用户撤销 root / 改授权后用）。 */
     public static Mode mode(boolean force) {
+        String pref = AuthMode.get();
+        if (AuthMode.DHIZUKU.equals(pref)) {
+            // Dhizuku 不提供 shell：统一返回 NONE，由 DhizukuGate.only() 接管暂停式冻结
+            cached = Mode.NONE;
+            return Mode.NONE;
+        }
         Mode m = cached;
         // force 必须重新探测：否则用户撤掉 root 改授权 Shizuku 后，界面会一直停在 Root
         if (!force && (m == Mode.ROOT || m == Mode.SHIZUKU)) {
@@ -109,14 +124,14 @@ public final class PrivShell {
             }
             detecting = true;
             try {
-                Result r = runLocal(new String[]{"su", "-c", "id"}, 8);
-                last = r;
-                if (r.out != null && r.out.contains("uid=0")) {
-                    cached = Mode.ROOT;
-                } else if (shizukuGranted()) {
-                    cached = Mode.SHIZUKU;
+                if (AuthMode.ROOT.equals(pref)) {
+                    cached = detectRootOnly();
+                } else if (AuthMode.SHIZUKU.equals(pref)) {
+                    cached = detectShizukuOnly();
                 } else {
-                    cached = Mode.NONE;
+                    cached = detectAuto();
+                }
+                if (cached == Mode.NONE) {
                     failedAt = SystemClock.elapsedRealtime();
                 }
             } finally {
@@ -124,6 +139,60 @@ public final class PrivShell {
             }
             return cached;
         }
+    }
+
+    /** 自动：Root → Shizuku。 */
+    private static Mode detectAuto() {
+        Result r = runLocal(new String[]{"su", "-c", "id"}, 8);
+        last = r;
+        if (rootOk(r)) {
+            return Mode.ROOT;
+        }
+        if (shizukuGranted()) {
+            return Mode.SHIZUKU;
+        }
+        return Mode.NONE;
+    }
+
+    /** 手动 Root：只探测 su；明确未授权时回退自动授权。 */
+    private static Mode detectRootOnly() {
+        Result r = runLocal(new String[]{"su", "-c", "id"}, 8);
+        last = r;
+        if (rootOk(r)) {
+            return Mode.ROOT;
+        }
+        // 超时可能只是授权弹窗还没点，保留手动选择；明确失败才回退
+        if (r != null && r.timeout) {
+            return Mode.NONE;
+        }
+        AuthMode.set(null, AuthMode.AUTO);
+        AuthMode.noteFallback();
+        return shizukuGranted() ? Mode.SHIZUKU : Mode.NONE;
+    }
+
+    /** 手动 Shizuku：只探测 Shizuku；明确不可用时回退自动授权。 */
+    private static Mode detectShizukuOnly() {
+        if (shizukuGranted()) {
+            return Mode.SHIZUKU;
+        }
+        boolean installed = false;
+        boolean running = false;
+        try {
+            installed = appCtx != null && ShizukuGate.installed(appCtx);
+            running = Shizuku.pingBinder();
+        } catch (Throwable ignored) {
+        }
+        // 未安装，或服务在跑但权限被撤销：回退自动；服务暂未启动则保留手动选择
+        if (!installed || running) {
+            AuthMode.set(null, AuthMode.AUTO);
+            AuthMode.noteFallback();
+            return detectAuto();
+        }
+        return Mode.NONE;
+    }
+
+    private static boolean rootOk(Result r) {
+        return r != null && r.out != null && r.out.contains("uid=0");
     }
 
     public static boolean available() {
@@ -152,6 +221,16 @@ public final class PrivShell {
     }
 
     public static String label() {
+        String pref = AuthMode.get();
+        if (AuthMode.ROOT.equals(pref)) {
+            return "Root";
+        }
+        if (AuthMode.SHIZUKU.equals(pref)) {
+            return "Shizuku";
+        }
+        if (AuthMode.DHIZUKU.equals(pref)) {
+            return "Dhizuku";
+        }
         Mode m = cached;
         if (m == null) {
             return "检测中";
@@ -166,6 +245,18 @@ public final class PrivShell {
         }
     }
 
+    /** 选择器用：无视当前偏好探测 Root，成功会同步更新最近一次探测结果。 */
+    public static boolean probeRoot() {
+        Result r = runLocal(new String[]{"su", "-c", "id"}, 8);
+        last = r;
+        return rootOk(r);
+    }
+
+    /** 选择器用：无视当前偏好探测 Shizuku 是否真的可执行。 */
+    public static boolean probeShizuku() {
+        return shizukuGranted();
+    }
+
     public static Result exec(String cmd, int timeoutSeconds) {
         Mode m = mode();
         if (m == Mode.ROOT) {
@@ -173,6 +264,9 @@ public final class PrivShell {
         }
         if (m == Mode.SHIZUKU) {
             return runShizuku(cmd, timeoutSeconds);
+        }
+        if (AuthMode.isDhizuku(null)) {
+            return new Result(-1, "当前授权方式为 Dhizuku，不支持 shell 命令", false);
         }
         return new Result(-1, "未获得 root 或 Shizuku 权限", false);
     }

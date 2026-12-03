@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 列表名称左侧的暂停状态标：双竖杠，和雪花同一套配色 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M8.5,6 L8.5,18 M15.5,6 L15.5,18"
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@color/fab_snowflake"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.4" />
+</vector>

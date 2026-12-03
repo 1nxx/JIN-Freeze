@@ -136,8 +136,14 @@ final class JinFreeze {
                 } else if (isHiddenNow(pkg, userId) || isFrozenNow(pkg, userId)) {
                     ok = true;
                 } else {
-                    ok = setSuspended(pkg, userId, true, SUSPEND_CALLER);
-                    forceStop(pkg, userId);
+                    String tomb = JinHookConfig.tombMode();
+                    if (!tomb.isEmpty() && JinHookConfig.tombTarget(pkg, userId)) {
+                        // 即停Lite：只停进程，不暂停、不 force-stop，下次打开秒恢复
+                        ok = ProcessFreezer.freeze(pkg, userId, tomb);
+                    } else {
+                        ok = setSuspended(pkg, userId, true, SUSPEND_CALLER);
+                        forceStop(pkg, userId);
+                    }
                 }
             } catch (Throwable t) {
                 ok = false;
@@ -166,6 +172,12 @@ final class JinFreeze {
         // 已经冻结（停用或暂停）的应用保持原状态，不重复处理
         if (isFrozenNow(pkg, userId)) {
             return true;
+        }
+        // 即停Lite：未冻结且命中即停名单/标签的应用按所选方式做进程级冻结；
+        // 白名单（不执行即停）与未勾选标签的应用继续走原来的强冻结通道
+        String tomb = JinHookConfig.tombMode();
+        if (!tomb.isEmpty() && JinHookConfig.tombTarget(pkg, userId)) {
+            return ProcessFreezer.freeze(pkg, userId, tomb);
         }
         if (!JinHookConfig.suspendMode()) {
             return setDisabledUser(pkg, userId);
@@ -211,6 +223,11 @@ final class JinFreeze {
         } catch (Throwable ignored) {
             return 0;
         }
+    }
+
+    /** 是否已经被「强冻结」（隐藏 / 停用 / 暂停）：即停Lite 只处理没被强冻结的应用。 */
+    static boolean stronglyFrozen(String pkg, int userId) {
+        return isHiddenNow(pkg, userId) || isFrozenNow(pkg, userId);
     }
 
     /** 读系统真值：该实例当前是否已经冻结（停用或暂停）。 */
@@ -346,6 +363,8 @@ final class JinFreeze {
             return false;
         }
         try {
+            // 即停Lite 冻结的进程先解冻（幂等：没冻过也能安全调用）
+            ProcessFreezer.thaw(pkg, userId);
             // 状态恢复：不管是停用、暂停还是隐藏，点开前都恢复成可用状态
             // （隐藏的应用先取消隐藏，否则系统仍判定为不可见）
             if (isHiddenNow(pkg, userId)) {
