@@ -973,6 +973,22 @@ public final class Ui {
         return freeze ? "停用未生效，可能被系统限制" : "启用未生效，可能被系统限制";
     }
 
+    /** 暂停通道的失败原因：不提「停用」，避免 Dhizuku 下误导成启用/停用问题。 */
+    public static String suspendReason(String out) {
+        String low = out == null ? "" : out.toLowerCase(java.util.Locale.ROOT);
+        if (low.contains("timed out") || low.contains("timeout")) {
+            return "执行超时，请重试";
+        }
+        if (low.contains("unknown package") || low.contains("not found")) {
+            return "系统里找不到该应用";
+        }
+        if (low.contains("denied") || low.contains("security")
+                || low.contains("permission") || low.contains("not authorized")) {
+            return "系统拒绝暂停（权限不足）";
+        }
+        return "系统拒绝暂停（ROM 限制）";
+    }
+
     public static int color(Context c, int id) {
         return ContextCompat.getColor(c, id);
     }

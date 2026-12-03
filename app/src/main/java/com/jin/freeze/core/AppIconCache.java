@@ -39,8 +39,10 @@ public final class AppIconCache {
      * 之前直接拿 192 当上限，实际只够存 1 个 72dp 图标，冷启动第二次渲染时
      * 图标全部落空、只能先显示占位图，看起来就是列表「先空一片、再慢慢补全」。
      */
-    private static final int MAX_KB = (int) Math.min(24L * 1024L,
-            Math.max(16L * 1024L, Runtime.getRuntime().maxMemory() / 1024L / 8L));
+    private static final int MAX_KB = (int) Math.min(12L * 1024L,
+            Math.max(8L * 1024L, Runtime.getRuntime().maxMemory() / 1024L / 8L));
+    /** 磁盘缓存上限：超过后按最后使用时间淘汰，避免长期堆积到十几 MB。 */
+    private static final long MAX_DISK_BYTES = 5L * 1024L * 1024L;
     // v3：图标改为优先取启动器（含 MIUI/HyperOS 主题图标），旧缓存里的默认图标不再适用
     private static final String DIR_NAME = "jin_icons3";
     /** 主题特征：主题图标包一换就作废两级缓存，避免一直显示旧图标。 */
@@ -53,6 +55,8 @@ public final class AppIconCache {
     public static final int MODE_SYSTEM = 0;
     public static final int MODE_THEME = 1;
     private static boolean themeChecked;
+    /** 首次取图时清一次历史磁盘缓存，保证老用户升级后也能收到 5MB 上限。 */
+    private static boolean trimScheduled;
 
     private static final LruCache<String, Bitmap> CACHE =
             new LruCache<String, Bitmap>(MAX_KB) {
@@ -152,6 +156,7 @@ public final class AppIconCache {
             return null;
         }
         ensureThemeSignature(c);
+        scheduleTrim(c);
         int px = cachePx(c);
         Bitmap bmp = readDisk(c, pkg, px);
         if (bmp == null) {
@@ -167,6 +172,7 @@ public final class AppIconCache {
             return null;
         }
         ensureThemeSignature(c);
+        scheduleTrim(c);
         int px = cachePx(c);
         final int mode = getMode(c);
         String k = key(pkg, px, mode);
@@ -900,6 +906,42 @@ public final class AppIconCache {
                     out.close();
                 } catch (Exception ignored) {
                 }
+            }
+        }
+        trimDisk(c);
+    }
+
+    private static synchronized void scheduleTrim(Context c) {
+        if (trimScheduled) {
+            return;
+        }
+        trimScheduled = true;
+        DISK_WRITER.execute(() -> trimDisk(c));
+    }
+
+    /** 磁盘缓存超过 5MB 时，按最后修改时间从旧到新删到 90% 以下。 */
+    private static void trimDisk(Context c) {
+        File dir = new File(c.getCacheDir(), DIR_NAME);
+        File[] files = dir.listFiles();
+        if (files == null || files.length == 0) {
+            return;
+        }
+        long total = 0;
+        for (File f : files) {
+            total += f.length();
+        }
+        if (total <= MAX_DISK_BYTES) {
+            return;
+        }
+        java.util.Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        long target = MAX_DISK_BYTES * 9L / 10L;
+        for (File f : files) {
+            if (total <= target) {
+                break;
+            }
+            long len = f.length();
+            if (f.delete()) {
+                total -= len;
             }
         }
     }

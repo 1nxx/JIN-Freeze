@@ -47,16 +47,9 @@ public class LiquidBgDrawable extends Drawable {
     private boolean running;
     /** 与 LiquidBgView 同一档：10fps 慢速漂移。 */
     private static final long FRAME_DELAY_MS = 100;
-
-    private final Runnable tick = new Runnable() {
-        @Override
-        public void run() {
-            invalidateSelf();
-            if (running) {
-                scheduleSelf(this, SystemClock.uptimeMillis() + FRAME_DELAY_MS);
-            }
-        }
-    };
+    // 玻璃底板本身不再各自定时重绘：页面里往往有十几块，
+    // 每块 10fps 会叠加成 120fps 的逐帧刷新。漂移动画统一交给页面的 LiquidBgView，
+    // 底板只画一次静态底色（半透明叠加，肉眼几乎看不出差别）。
 
     public LiquidBgDrawable(Context context) {
         appContext = context.getApplicationContext();
@@ -132,20 +125,30 @@ public class LiquidBgDrawable extends Drawable {
         }
     }
 
-    /** 启动 10fps 漂移；重复调用安全。 */
+    /** 启动 10fps 漂移；省电模式下只画一帧，重复调用安全。 */
     public void start() {
-        if (running) {
-            return;
-        }
-        running = true;
-        scheduleSelf(tick, SystemClock.uptimeMillis() + FRAME_DELAY_MS);
+        // 只画一帧静态底色，不再参与漂移
+        running = false;
         invalidateSelf();
+    }
+
+    /** 流光性能切换后重画一帧（底板始终静态）。 */
+    public void refreshPower() {
+        running = false;
+        invalidateSelf();
+    }
+
+    public static void refreshAllPower() {
+        for (LiquidBgDrawable d : LIVE) {
+            if (d != null) {
+                d.refreshPower();
+            }
+        }
     }
 
     /** 停止重绘；窗口还在时静止一帧不耗电。 */
     public void stop() {
         running = false;
-        unscheduleSelf(tick);
     }
 
     @Override

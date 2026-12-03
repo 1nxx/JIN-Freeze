@@ -14,7 +14,9 @@ import com.rosan.dhizuku.api.DhizukuRequestPermissionListener;
 
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -265,18 +267,49 @@ public final class DhizukuGate {
         }
     }
 
-    /** 批量读真值：返回已暂停的包集合。 */
+    /** 批量读真值：返回已暂停的包集合（读不到时返回空集合，调用方需要三态请用 suspendedMap）。 */
     public static Set<String> suspendedAmong(Context c, Collection<String> pkgs) {
-        remember(c);
-        if (pkgs == null || pkgs.isEmpty()) {
+        Map<String, Boolean> map = suspendedMap(c, pkgs);
+        if (map == null) {
             return Collections.emptySet();
         }
         Set<String> result = new HashSet<>();
-        for (String p : pkgs) {
-            if (Boolean.TRUE.equals(isSuspended(c, p))) {
-                result.add(p);
+        for (Map.Entry<String, Boolean> e : map.entrySet()) {
+            if (Boolean.TRUE.equals(e.getValue())) {
+                result.add(e.getKey());
             }
         }
         return result;
+    }
+
+    /**
+     * 批量读暂停真值，保留「这次没读到」：返回 null 表示读失败，
+     * 正常读到返回包名 → 是否暂停（查不到的包按未暂停记 false）。
+     * 调用方不能用空集合覆盖暂停缓存，否则一次读取失败就会把暂停标识清掉。
+     */
+    public static Map<String, Boolean> suspendedMap(Context c, Collection<String> pkgs) {
+        remember(c);
+        if (appCtx == null || pkgs == null) {
+            return null;
+        }
+        Map<String, Boolean> result = new HashMap<>();
+        try {
+            PackageManager pm = appCtx.getPackageManager();
+            for (String p : pkgs) {
+                if (p == null || p.isEmpty()) {
+                    continue;
+                }
+                try {
+                    ApplicationInfo ai = pm.getApplicationInfo(
+                            p, PackageManager.MATCH_UNINSTALLED_PACKAGES);
+                    result.put(p, (ai.flags & ApplicationInfo.FLAG_SUSPENDED) != 0);
+                } catch (PackageManager.NameNotFoundException e) {
+                    result.put(p, false);
+                }
+            }
+            return result;
+        } catch (Throwable t) {
+            return null;
+        }
     }
 }

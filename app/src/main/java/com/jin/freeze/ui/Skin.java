@@ -14,6 +14,10 @@ public final class Skin {
     private static final String KEY = "bg_skin";
     private static final String THEME_KEY = "bg_skin_theme";
     private static final String SHAPE_KEY = "bg_skin_shape";
+    private static final String POWER_KEY = "liquid_power";
+    /** 流光性能：1 = 性能（默认，正常漂移），0 = 省电（色光静止）。 */
+    public static final int POWER_PERFORMANCE = 1;
+    public static final int POWER_SAVER = 0;
 
     private Skin() {
     }
@@ -33,6 +37,21 @@ public final class Skin {
 
     public static void set(Context c, int skin) {
         prefs(c).edit().putInt(KEY, skin == LIQUID ? LIQUID : DEFAULT).apply();
+    }
+
+    public static int liquidPower(Context c) {
+        return prefs(c).getInt(POWER_KEY, POWER_PERFORMANCE) == POWER_SAVER
+                ? POWER_SAVER : POWER_PERFORMANCE;
+    }
+
+    public static void setLiquidPower(Context c, int power) {
+        prefs(c).edit().putInt(POWER_KEY,
+                power == POWER_SAVER ? POWER_SAVER : POWER_PERFORMANCE).apply();
+    }
+
+    /** 流光 + 省电：色光画一帧就停，不再按 10fps 重绘。 */
+    public static boolean liquidLowPower(Context c) {
+        return liquid(c) && liquidPower(c) == POWER_SAVER;
     }
 
     public static boolean night(Context c) {

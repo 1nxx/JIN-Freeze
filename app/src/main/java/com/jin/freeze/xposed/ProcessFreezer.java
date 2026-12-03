@@ -83,9 +83,9 @@ final class ProcessFreezer {
         if (!usable(pkg, mode)) {
             return false;
         }
-        // 列表即停Lite 只作用于第三方应用：系统应用即使在名单里、命中标签也不走即停。
-        // 底部冻结/一键冻结走强冻结通道，不经过这里，因此不受影响。
-        if (isSystemApp(pkg, userId)) {
+        // 列表即停Lite 默认只作用于第三方应用；系统应用要在「执行即停的系统应用」里
+        // 明确勾选后才放行。底部冻结/一键冻结走强冻结通道，不经过这里。
+        if (isSystemApp(pkg, userId) && !JinHookConfig.tombSystemAllowed(pkg, userId)) {
             recordResult(mode, false, "system_app_skip", pkg);
             removeTomb(pkg);
             return false;
@@ -104,12 +104,39 @@ final class ProcessFreezer {
             return false;
         }
         boolean ok = false;
+        List<Integer> touched = new ArrayList<>();
         for (int pid : pids) {
             try {
                 if (freezePid(pkg, userId, pid, uid, mode)) {
                     ok = true;
+                    touched.add(pid);
                 }
             } catch (Throwable ignored) {
+            }
+        }
+        // 失败回滚：写入成功不等于真冻住。逐个回读，一个都没冻住就撤销本轮冻结，
+        // 避免出现「列表显示已即停、进程其实还在跑」的半冻状态。
+        // 只对 v2 做严格复核：v1/api 的回读在部分内核上不可靠，避免误回滚。
+        if (ok && MODE_V2.equals(mode)) {
+            boolean anyFrozen = false;
+            for (int pid : touched) {
+                if (isPidFrozen(pid, mode)) {
+                    anyFrozen = true;
+                    break;
+                }
+            }
+            if (!anyFrozen) {
+                for (int pid : touched) {
+                    try {
+                        thawPid(pid, uid);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                ok = false;
+                recordResult(mode, false, "verify_failed", pkg);
+                removeTomb(pkg);
+                android.util.Log.w("JinSwipeFreeze",
+                        "列表即停Lite 冻结复核失败，已回滚 " + pkg + " " + mode);
             }
         }
         if (ok) {
@@ -120,6 +147,8 @@ final class ProcessFreezer {
                 TOMB.put(pkg, new String[]{mode, joinPids(pids)});
                 flushTombState();
             }
+            // 名单即停：连系统后台拉起一起拦住，避免解锁/推送/复活拉起新进程后再补冻
+            setBackgroundStartBlocked(uid, pkg, true);
             ensureWatchdog();
         } else {
             String reason = failureCode(mode, pids);
@@ -380,11 +409,19 @@ final class ProcessFreezer {
     private static final String[] STACK_KILL = {"do_signal_stop"};
 
     /**
-     * 是否真被冻住：优先读 /proc/&lt;pid&gt;/stack 匹配冻结指纹；
-     * 读不到（SELinux 限制 / 内核未开 CONFIG_STACKTRACE）再降级回读 cgroup.freeze 或进程状态。
-     * 指纹匹配不上按「没冻住」处理，让看门狗补冻。
+     * 是否真被冻住：v2 优先读 cgroup.freeze 权威真值（与内核符号名无关），
+     * 读不到再读 /proc/&lt;pid&gt;/stack 匹配冻结指纹；其它方式读栈，栈读不到再降级。
+     * 判定为「没冻住」时交给看门狗补冻。
      */
     private static boolean isPidFrozen(int pid, String mode) {
+        // v2 以 cgroup.freeze 为权威真值：与内核符号名无关，避免部分内核
+        // 栈指纹不一致时把已冻住的进程判成未冻，被看门狗反复补冻。
+        if (MODE_V2.equals(mode)) {
+            Boolean flag = readFreezeFlag(pid);
+            if (flag != null) {
+                return flag;
+            }
+        }
         String stack = readText(new File("/proc/" + pid + "/stack"));
         if (!stack.isEmpty()) {
             if (MODE_V2.equals(mode)) {
@@ -414,18 +451,29 @@ final class ProcessFreezer {
         return false;
     }
 
+    /** v2 权威真值：cgroup.freeze=1 已冻结、0 未冻结，读不到返回 null。 */
+    private static Boolean readFreezeFlag(int pid) {
+        String relative = cgroupRelativePath(pid);
+        if (relative == null || relative.isEmpty()) {
+            return null;
+        }
+        String path = "/sys/fs/cgroup"
+                + (relative.startsWith("/") ? relative : "/" + relative)
+                + "/cgroup.freeze";
+        String value = readText(new File(path)).trim();
+        if ("1".equals(value)) {
+            return true;
+        }
+        if ("0".equals(value)) {
+            return false;
+        }
+        return null;
+    }
+
     /** 栈读不到时的降级判定：v2 回读 cgroup.freeze，kill 看进程状态。 */
     private static boolean isPidFrozenByState(int pid, String mode) {
         if (MODE_V2.equals(mode)) {
-            String relative = cgroupRelativePath(pid);
-            if (relative == null || relative.isEmpty()) {
-                return false;
-            }
-            String path = "/sys/fs/cgroup"
-                    + (relative.startsWith("/") ? relative : "/" + relative)
-                    + "/cgroup.freeze";
-            String v = readText(new File(path));
-            return "1".equals(v.trim());
+            return Boolean.TRUE.equals(readFreezeFlag(pid));
         }
         if (MODE_KILL.equals(mode)) {
             String st = readText(new File("/proc/" + pid + "/status"));
@@ -528,8 +576,42 @@ final class ProcessFreezer {
         }
         if (ok) {
             removeTomb(pkg);
+            // 用户主动打开：恢复后台启动，应用在前台该跑的服务不受影响
+            setBackgroundStartBlocked(uid, pkg, false);
         }
         return ok;
+    }
+
+    /**
+     * 用 AppOps 拦住系统后台拉起（广播 / Service / JobScheduler / Provider）。
+     * 只针对即停名单，用户自己点图标仍能启动（前台启动不受 RUN_IN_BACKGROUND 限制）。
+     * 必须在 system_server 里调；拿不到就只记日志，不影响冻结本身。
+     */
+    private static void setBackgroundStartBlocked(int uid, String pkg, boolean blocked) {
+        if (uid <= 0 || pkg == null || pkg.isEmpty()) {
+            return;
+        }
+        try {
+            Object app = Class.forName("android.app.AppGlobals")
+                    .getMethod("getInitialApplication").invoke(null);
+            if (!(app instanceof android.content.Context)) {
+                return;
+            }
+            Object aom = ((android.content.Context) app)
+                    .getSystemService(android.content.Context.APP_OPS_SERVICE);
+            if (aom == null) {
+                return;
+            }
+            Method setMode = aom.getClass().getMethod("setMode",
+                    String.class, int.class, String.class, int.class);
+            int mode = blocked ? android.app.AppOpsManager.MODE_IGNORED
+                    : android.app.AppOpsManager.MODE_DEFAULT;
+            setMode.invoke(aom, "android:run_in_background", uid, pkg, mode);
+            setMode.invoke(aom, "android:run_any_in_background", uid, pkg, mode);
+        } catch (Throwable t) {
+            android.util.Log.w("JinSwipeFreeze",
+                    "AppOps 后台限制" + (blocked ? "开启" : "恢复") + "失败 " + pkg + ": " + t);
+        }
     }
 
     private static boolean usable(String pkg, String mode) {
@@ -914,7 +996,30 @@ final class ProcessFreezer {
                 byName.add(pid);
             }
         }
-        return byName.isEmpty() ? byUid : byName;
+        // 兜底只在「进程名一个都没命中」且该 uid 只属于本应用时启用：
+        // 共享 uid（双开/系统组件）时整 uid 冻结会误伤别的应用。
+        return byName.isEmpty() && !uidShared(uid, pkg) ? byUid : byName;
+    }
+
+    /** 该 uid 是否还属于其它包：查不到时按共享处理，宁可不兜底。 */
+    private static boolean uidShared(int uid, String pkg) {
+        try {
+            Object ipm = Class.forName("android.app.AppGlobals")
+                    .getMethod("getPackageManager").invoke(null);
+            Method m = ipm.getClass().getMethod("getPackagesForUid", int.class);
+            String[] pkgs = (String[]) m.invoke(ipm, uid);
+            if (pkgs == null || pkgs.length == 0) {
+                return true;
+            }
+            for (String p : pkgs) {
+                if (!pkg.equals(p)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable t) {
+            return true;
+        }
     }
 
     private static int parseUid(String status) {

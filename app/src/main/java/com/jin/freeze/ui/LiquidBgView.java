@@ -138,8 +138,9 @@ public class LiquidBgView extends View {
             canvas.drawCircle(0, 0, Math.max(1f, b.radius * width), blobPaint);
             canvas.restore();
         }
-        // 10fps 慢速漂移：肉眼几乎看不出跳帧，绘制开销远低于 60fps
-        if (attached) {
+        // 10fps 慢速漂移：肉眼几乎看不出跳帧，绘制开销远低于 60fps；
+        // 省电模式只画当前一帧，不再调度下一次重绘
+        if (attached && !Skin.liquidLowPower(getContext())) {
             postInvalidateDelayed(FRAME_DELAY_MS);
         }
     }

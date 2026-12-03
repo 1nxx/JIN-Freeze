@@ -59,6 +59,8 @@ public final class SwipeFreeze {
     public static final String KEY_TOMB_TAGS = "tomb_tags";
     /** 不执行即停的应用（实例键）：即使命中名单与标签，也不做即停冻结。 */
     public static final String KEY_TOMB_EXEMPT = "tomb_exempt";
+    /** 执行即停的系统应用（实例键）：默认系统应用不即停，勾选后放行。 */
+    public static final String KEY_TOMB_SYSTEM = "tomb_sys";
     public static final int LOCK_DELAY_MAX = 300;
     /** 默认「立即冻结」 */
     public static final int LOCK_DELAY_DEFAULT = 0;
@@ -242,6 +244,17 @@ public final class SwipeFreeze {
         prefs(context).edit().putStringSet(KEY_TOMB_EXEMPT, value).apply();
     }
 
+    /** 执行即停的系统应用（实例键）；默认空集合，即系统应用不参与即停。 */
+    public static Set<String> tombSystemKeys(Context context) {
+        Set<String> raw = prefs(context).getStringSet(KEY_TOMB_SYSTEM, null);
+        return raw == null ? new HashSet<>() : new HashSet<>(raw);
+    }
+
+    public static void setTombSystemKeys(Context context, Set<String> keys) {
+        Set<String> value = keys == null ? new HashSet<>() : new HashSet<>(keys);
+        prefs(context).edit().putStringSet(KEY_TOMB_SYSTEM, value).apply();
+    }
+
     /** null = 用户从未改过勾选，按「全选」处理（与默认全勾选一致）。 */
     public static Set<String> selectedTags(Context context) {
         if (!prefs(context).contains(KEY_TAGS)) {
@@ -402,6 +415,7 @@ public final class SwipeFreeze {
         Set<String> bgSelected = bgSelectedTags(context);
         Set<String> tombSelected = tombSelectedTags(context);
         Set<String> tombExempt = tombExemptKeys(context);
+        Set<String> tombSystem = tombSystemKeys(context);
 
         // 白名单里的实例任何冻结通道都不冻：按实例键精确剔除，主用户与分身互不牵连
         Set<String> white = Whitelist.enabled(context)
@@ -474,6 +488,8 @@ public final class SwipeFreeze {
             }
             // 不执行即停的应用：与设置页、快面板共用同一份实例键
             root.put("tomb_exempt", new JSONArray(tombExempt));
+            // 执行即停的系统应用：默认不带系统应用，勾选后 hook 侧放行
+            root.put("tomb_sys", new JSONArray(tombSystem));
         } catch (Exception ignored) {
         }
         return root.toString();

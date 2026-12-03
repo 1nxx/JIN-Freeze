@@ -61,6 +61,8 @@ public final class JinHookConfig {
         final Set<String> tombSelected;
         /** 不执行即停的应用（实例键）；命中则即使名单+标签也跳过即停。 */
         final Set<String> tombExempt;
+        /** 执行即停的系统应用（实例键）；默认系统应用不即停，勾选后放行。 */
+        final Set<String> tombSystem;
         /** 即停Lite：进程级冻结方式（v1/v2/kill/api），空 = 未开启。 */
         final String tombMode;
 
@@ -70,7 +72,7 @@ public final class JinHookConfig {
                  boolean noLaunchBg, boolean silentOpen, boolean suspend,
                  Set<String> hiddenIntent, boolean bgEnabled, int bgDelaySeconds,
                  Set<String> bgSelected, Set<String> tombSelected, Set<String> tombExempt,
-                 String tombMode) {
+                 Set<String> tombSystem, String tombMode) {
             this.enabled = enabled;
             this.lockEnabled = lockEnabled;
             this.lockDelaySeconds = lockDelaySeconds;
@@ -88,6 +90,7 @@ public final class JinHookConfig {
             this.bgSelected = bgSelected;
             this.tombSelected = tombSelected;
             this.tombExempt = tombExempt;
+            this.tombSystem = tombSystem;
             this.tombMode = tombMode;
         }
     }
@@ -258,6 +261,22 @@ public final class JinHookConfig {
     }
 
     /**
+     * 该应用虽然是系统应用，但用户在「执行即停的系统应用」里明确勾选过。
+     * 默认返回 false，保持系统应用不即停的原有行为。
+     */
+    public static boolean tombSystemAllowed(String pkg, int userId) {
+        if (pkg == null || pkg.isEmpty()) {
+            return false;
+        }
+        Snapshot snap = snapshot();
+        if (snap == null || snap.tombSystem == null) {
+            return false;
+        }
+        String key = instanceKey(pkg, userId);
+        return snap.tombSystem.contains(key) || snap.tombSystem.contains(pkg);
+    }
+
+    /**
      * 开机补冻盘点用：当前命中即停的实例集合（名单 + 标签 + 豁免）。
      * 即停未开启时返回空列表；系统应用由 ProcessFreezer.freeze 内部再核并跳过。
      */
@@ -410,6 +429,7 @@ public final class JinHookConfig {
         Set<String> bgSelected = readIds(root, "bg_tags");
         Set<String> tombSelected = readIds(root, "tomb_tags");
         Set<String> tombExempt = readIds(root, "tomb_exempt");
+        Set<String> tombSystem = readIds(root, "tomb_sys");
         boolean noLaunchBg = root.optBoolean("no_launch_bg", false);
         boolean silentOpen = root.optBoolean("silent_open", false);
         boolean suspend = root.optBoolean("suspend", false);
@@ -435,7 +455,8 @@ public final class JinHookConfig {
                 Collections.unmodifiableMap(tags), Collections.unmodifiableMap(labels),
                 selected, lockSelected, noLaunchBg, silentOpen, suspend,
                 Collections.unmodifiableSet(hiddenIntent),
-                bgEnabled, bgDelaySeconds, bgSelected, tombSelected, tombExempt, tombMode);
+                bgEnabled, bgDelaySeconds, bgSelected, tombSelected, tombExempt, tombSystem,
+                tombMode);
     }
 
     /** 消除启动白底开关：配置里显式打开才生效，默认关、完全走系统默认。 */

@@ -552,7 +552,18 @@ public final class SuspendSupport {
             return new HashSet<>();
         }
         if (dhizukuOnly()) {
-            return DhizukuGate.suspendedAmong(appCtx, pkgs);
+            // Dhizuku 的批量查询保留三态：读不到返回 null，不能当成「没有暂停」
+            Map<String, Boolean> map = DhizukuGate.suspendedMap(appCtx, pkgs);
+            if (map == null) {
+                return null;
+            }
+            Set<String> out = new HashSet<>();
+            for (Map.Entry<String, Boolean> e : map.entrySet()) {
+                if (Boolean.TRUE.equals(e.getValue())) {
+                    out.add(e.getKey());
+                }
+            }
+            return out;
         }
         String script = truthScript(pkgs);
         if (script == null) {
