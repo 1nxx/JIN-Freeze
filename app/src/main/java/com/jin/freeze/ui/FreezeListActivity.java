@@ -13910,9 +13910,9 @@ public class FreezeListActivity extends BaseActivity {
                 tabName.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 row.addView(tabName, new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                // 显示/隐藏用眼睛图标：可见=无斜杠 eye，隐藏=带斜杠 eye_off（长按菜单同款）
+                // 显示/隐藏用眼睛图标：可见=两段开口弧 eye，隐藏=带斜杠 eye（与用户指定造型一致）
                 final ImageButton visBtn = settingsRowIconBtn(
-                        t.visible ? R.drawable.ic_qp_eye : R.drawable.ic_qp_eye_off,
+                        t.visible ? R.drawable.ic_tag_eye : R.drawable.ic_qp_eye_off,
                         t.visible ? "隐藏标签" : "显示标签");
                 // 状态色口径：可见蓝（固定强调色）、隐藏灰（壁纸下随其它图标一起适配）
                 visBtn.setImageTintList(ColorStateList.valueOf(
@@ -13925,7 +13925,7 @@ public class FreezeListActivity extends BaseActivity {
                         return;
                     }
                     t.visible = on;
-                    visBtn.setImageResource(on ? R.drawable.ic_qp_eye : R.drawable.ic_qp_eye_off);
+                    visBtn.setImageResource(on ? R.drawable.ic_tag_eye : R.drawable.ic_qp_eye_off);
                     visBtn.setImageTintList(ColorStateList.valueOf(
                             getColor(on ? R.color.blue : R.color.text_secondary)));
                     visBtn.setContentDescription(on ? "隐藏标签" : "显示标签");
