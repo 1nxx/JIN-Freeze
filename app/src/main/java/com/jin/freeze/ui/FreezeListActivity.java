@@ -21219,6 +21219,7 @@ public class FreezeListActivity extends BaseActivity {
         new Thread(() -> {
             String tag = null;
             String remoteSha = null;
+            String body = null;
             try {
                 java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
                         "https://api.github.com/repos/by32mu/JIN-Freeze/releases/latest")
@@ -21239,6 +21240,8 @@ public class FreezeListActivity extends BaseActivity {
                         br.close();
                         org.json.JSONObject o = new org.json.JSONObject(sb.toString());
                         tag = o.optString("tag_name", null);
+                        // Release 说明即更新日志，与 tag/digest 在同一次响应里
+                        body = o.optString("body", null);
                         // 资产 digest（sha256）用于识别同版本号重新发布的包
                         org.json.JSONArray assets = o.optJSONArray("assets");
                         if (assets != null) {
@@ -21266,12 +21269,12 @@ public class FreezeListActivity extends BaseActivity {
                 localSha = sha256OfFile(getPackageCodePath());
             } catch (Exception ignored) {
             }
-            final String t = tag, rs = remoteSha, ls = localSha;
-            runOnUiThread(() -> onUpdateChecked(t, rs, ls));
+            final String t = tag, rs = remoteSha, ls = localSha, bd = body;
+            runOnUiThread(() -> onUpdateChecked(t, rs, ls, bd));
         }, "jin-check-update").start();
     }
 
-    private void onUpdateChecked(String tag, String remoteSha, String localSha) {
+    private void onUpdateChecked(String tag, String remoteSha, String localSha, String body) {
         String cur = appVersionName();
         if (tag == null || tag.isEmpty()) {
             toast("检查失败，请检查网络后重试");
@@ -21287,8 +21290,46 @@ public class FreezeListActivity extends BaseActivity {
             String desc = cmp > 0
                     ? "当前版本：" + cur + "\n最新版本：" + latest
                     : "当前版本：" + cur + "\n仓库安装包已更新，建议重新下载覆盖安装";
+            boolean hasLog = body != null && !body.trim().isEmpty();
+            CharSequence descView = desc;
+            if (hasLog) {
+                // 说明下方先给「更新日志：」标题（加粗），日志详情紧随其后
+                desc = desc + "\n\n更新日志：";
+                android.text.SpannableString ss = new android.text.SpannableString(desc);
+                int idx = desc.indexOf("更新日志：");
+                int end = idx + "更新日志：".length();
+                // 与「关于凚」里「· 使用先知：」一致的样式：加粗 + 主题主色
+                ss.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                        idx, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new android.text.style.ForegroundColorSpan(Ui.wpPrimary(this)),
+                        idx, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                descView = ss;
+            }
+            // 更新日志就在同一次 API 响应里，不产生额外联网
+            View logView = null;
+            if (hasLog) {
+                android.widget.ScrollView sv = new android.widget.ScrollView(this);
+                TextView tv = Ui.text(this, body.trim(), 11, Ui.TEXT_SECONDARY, false);
+                tv.setLineSpacing(Ui.dp(this, 2), 1f);
+                sv.addView(tv, new android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                // 短日志自适应高度，长日志限制最大高度后可滚动
+                int screenW = getResources().getDisplayMetrics().widthPixels;
+                tv.measure(View.MeasureSpec.makeMeasureSpec((int) (screenW * 0.78f),
+                                View.MeasureSpec.AT_MOST),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                int maxH = Math.min(Ui.dp(this, 220),
+                        getResources().getDisplayMetrics().heightPixels / 3);
+                sv.setLayoutParams(new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        Math.min(tv.getMeasuredHeight(), maxH)));
+                logView = sv;
+            }
             // 与「备份」同款卡片：宽度/圆角一致，高度自适应，跟随皮肤渲染背景
-            compactCard(title, desc, null, new String[]{"取消", "去下载"},
+            // 上间距 0：让日志紧贴「更新日志：」这一行
+            compactCard(title, descView, logView, null, null, 0,
+                    new String[]{"取消", "去下载"},
                     new Runnable[]{null, () -> openExternal(
                             "https://github.com/by32mu/JIN-Freeze/releases/latest")});
         } else {
@@ -25591,12 +25632,19 @@ public class FreezeListActivity extends BaseActivity {
     /** 紧凑卡片弹窗：宽度 76%、内边距与字号整体收一档，与搞机助手备份/恢复弹框同一档。 */
     private AlertDialog compactCard(String title, CharSequence desc, View content,
             String[] labels, final Runnable[] actions) {
-        return compactCard(title, desc, content, null, null, labels, actions);
+        return compactCard(title, desc, content, null, null, 10, labels, actions);
     }
 
     /** 带左下角附加按钮的紧凑卡片：刷新这类次要操作靠左，主操作仍收在右下角。 */
     private AlertDialog compactCard(String title, CharSequence desc, View content,
             String leftLabel, Runnable leftAction, String[] labels, final Runnable[] actions) {
+        return compactCard(title, desc, content, leftLabel, leftAction, 10, labels, actions);
+    }
+
+    /** 可自定义正文上间距：contentTopDp=0 时正文紧贴上方文字（如更新日志紧跟标题）。 */
+    private AlertDialog compactCard(String title, CharSequence desc, View content,
+            String leftLabel, Runnable leftAction, int contentTopDp,
+            String[] labels, final Runnable[] actions) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         Ui.applyDialogBg(card);
@@ -25612,7 +25660,7 @@ public class FreezeListActivity extends BaseActivity {
                             ? (LinearLayout.LayoutParams) content.getLayoutParams()
                             : new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            clp.topMargin = Ui.dp(this, 10);
+            clp.topMargin = Ui.dp(this, contentTopDp);
             card.addView(content, clp);
         }
         LinearLayout row = new LinearLayout(this);
