@@ -21218,6 +21218,7 @@ public class FreezeListActivity extends BaseActivity {
         toast("正在检查更新…");
         new Thread(() -> {
             String tag = null;
+            String remoteSha = null;
             try {
                 java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
                         "https://api.github.com/repos/by32mu/JIN-Freeze/releases/latest")
@@ -21236,36 +21237,84 @@ public class FreezeListActivity extends BaseActivity {
                             sb.append(line);
                         }
                         br.close();
-                        tag = new org.json.JSONObject(sb.toString()).optString("tag_name", null);
+                        org.json.JSONObject o = new org.json.JSONObject(sb.toString());
+                        tag = o.optString("tag_name", null);
+                        // 资产 digest（sha256）用于识别同版本号重新发布的包
+                        org.json.JSONArray assets = o.optJSONArray("assets");
+                        if (assets != null) {
+                            for (int i = 0; i < assets.length(); i++) {
+                                org.json.JSONObject a = assets.optJSONObject(i);
+                                if (a == null || !a.optString("name", "").endsWith(".apk")) {
+                                    continue;
+                                }
+                                String dg = a.optString("digest", "");
+                                if (dg.startsWith("sha256:")) {
+                                    remoteSha = dg.substring(7);
+                                }
+                                break;
+                            }
+                        }
                     }
                 } finally {
                     c.disconnect();
                 }
             } catch (Exception ignored) {
             }
-            final String t = tag;
-            runOnUiThread(() -> onUpdateChecked(t));
+            String localSha = null;
+            try {
+                // 安装包本体：不需要 root，App 可直接读自己的 base.apk
+                localSha = sha256OfFile(getPackageCodePath());
+            } catch (Exception ignored) {
+            }
+            final String t = tag, rs = remoteSha, ls = localSha;
+            runOnUiThread(() -> onUpdateChecked(t, rs, ls));
         }, "jin-check-update").start();
     }
 
-    private void onUpdateChecked(String tag) {
+    private void onUpdateChecked(String tag, String remoteSha, String localSha) {
         String cur = appVersionName();
         if (tag == null || tag.isEmpty()) {
             toast("检查失败，请检查网络后重试");
             return;
         }
         String latest = (tag.startsWith("v") || tag.startsWith("V")) ? tag.substring(1) : tag;
-        if (compareVersion(latest, cur) > 0) {
-            new android.app.AlertDialog.Builder(this)
-                    .setTitle("发现新版本 " + latest)
-                    .setMessage("当前版本：" + cur + "\n最新版本：" + latest)
-                    .setPositiveButton("去下载", (d, w) -> openExternal(
-                            "https://github.com/by32mu/JIN-Freeze/releases/latest"))
-                    .setNegativeButton("取消", null)
-                    .show();
+        int cmp = compareVersion(latest, cur);
+        // 版本号相同，但仓库里的安装包已被替换（同版本重新发布）时也提示更新
+        boolean republished = cmp == 0 && remoteSha != null && localSha != null
+                && !remoteSha.equalsIgnoreCase(localSha);
+        if (cmp > 0 || republished) {
+            String title = cmp > 0 ? "发现新版本 " + latest : "发现更新包（同版本重新发布）";
+            String desc = cmp > 0
+                    ? "当前版本：" + cur + "\n最新版本：" + latest
+                    : "当前版本：" + cur + "\n仓库安装包已更新，建议重新下载覆盖安装";
+            // 与「备份」同款卡片：宽度/圆角一致，高度自适应，跟随皮肤渲染背景
+            compactCard(title, desc, null, new String[]{"取消", "去下载"},
+                    new Runnable[]{null, () -> openExternal(
+                            "https://github.com/by32mu/JIN-Freeze/releases/latest")});
         } else {
             toast("已是最新版本（" + cur + "）");
         }
+    }
+
+    /** 计算文件 SHA-256（小写十六进制）。 */
+    private static String sha256OfFile(String path) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        try (java.io.FileInputStream in = new java.io.FileInputStream(path)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                md.update(buf, 0, n);
+            }
+        }
+        byte[] d = md.digest();
+        final char[] hex = "0123456789abcdef".toCharArray();
+        char[] out = new char[d.length * 2];
+        for (int i = 0; i < d.length; i++) {
+            int v = d[i] & 0xff;
+            out[i * 2] = hex[v >>> 4];
+            out[i * 2 + 1] = hex[v & 0xf];
+        }
+        return new String(out);
     }
 
     /** 版本号比较：按 . 和 - 分段逐段比数字，缺失段按 0。 */
