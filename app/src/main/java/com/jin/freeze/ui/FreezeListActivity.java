@@ -15466,7 +15466,12 @@ public class FreezeListActivity extends BaseActivity {
         okKeepArrow(aboutEntry);
         box.addView(aboutEntry);
 
-        // 关于凚下方：更新日志、开源项目，排在致谢名单上面
+        // 关于凚下方：检查更新、更新日志、开源项目，排在致谢名单上面
+        LinearLayout updateEntry = okRow(R.drawable.ic_update, "检查更新",
+                "从 GitHub 获取最新版本", null, null, v -> checkUpdate());
+        okKeepArrow(updateEntry);
+        box.addView(updateEntry);
+
         LinearLayout changelogEntry = okRow(R.drawable.ic_qp_info, "更新日志",
                 "每个版本做了什么", null, null, v -> showChangelogDialog());
         okKeepArrow(changelogEntry);
@@ -15493,7 +15498,7 @@ public class FreezeListActivity extends BaseActivity {
         // 版本号单独放在折叠区外，始终可见
         final LinearLayout otherGroup = new LinearLayout(this);
         otherGroup.setOrientation(LinearLayout.VERTICAL);
-        for (View child : new View[]{aboutEntry, changelogEntry,
+        for (View child : new View[]{aboutEntry, updateEntry, changelogEntry,
                 openSourceEntry, thanksEntry, donateEntry}) {
             box.removeView(child);
             otherGroup.addView(child);
@@ -21208,6 +21213,84 @@ public class FreezeListActivity extends BaseActivity {
         }
     }
 
+    /** 检查更新：请求 GitHub 最新 Release 的 tag，与本地 versionName 比较。 */
+    private void checkUpdate() {
+        toast("正在检查更新…");
+        new Thread(() -> {
+            String tag = null;
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                        "https://api.github.com/repos/by32mu/JIN-Freeze/releases/latest")
+                        .openConnection();
+                c.setConnectTimeout(6000);
+                c.setReadTimeout(6000);
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                c.setRequestProperty("User-Agent", "JinFreeze");
+                try {
+                    if (c.getResponseCode() == 200) {
+                        java.io.BufferedReader br = new java.io.BufferedReader(
+                                new java.io.InputStreamReader(c.getInputStream(), "UTF-8"));
+                        StringBuilder sb = new StringBuilder();
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            sb.append(line);
+                        }
+                        br.close();
+                        tag = new org.json.JSONObject(sb.toString()).optString("tag_name", null);
+                    }
+                } finally {
+                    c.disconnect();
+                }
+            } catch (Exception ignored) {
+            }
+            final String t = tag;
+            runOnUiThread(() -> onUpdateChecked(t));
+        }, "jin-check-update").start();
+    }
+
+    private void onUpdateChecked(String tag) {
+        String cur = appVersionName();
+        if (tag == null || tag.isEmpty()) {
+            toast("检查失败，请检查网络后重试");
+            return;
+        }
+        String latest = (tag.startsWith("v") || tag.startsWith("V")) ? tag.substring(1) : tag;
+        if (compareVersion(latest, cur) > 0) {
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("发现新版本 " + latest)
+                    .setMessage("当前版本：" + cur + "\n最新版本：" + latest)
+                    .setPositiveButton("去下载", (d, w) -> openExternal(
+                            "https://github.com/by32mu/JIN-Freeze/releases/latest"))
+                    .setNegativeButton("取消", null)
+                    .show();
+        } else {
+            toast("已是最新版本（" + cur + "）");
+        }
+    }
+
+    /** 版本号比较：按 . 和 - 分段逐段比数字，缺失段按 0。 */
+    private static int compareVersion(String a, String b) {
+        String[] x = (a == null ? "" : a).split("[.-]");
+        String[] y = (b == null ? "" : b).split("[.-]");
+        int n = Math.max(x.length, y.length);
+        for (int i = 0; i < n; i++) {
+            int xi = i < x.length ? toInt(x[i]) : 0;
+            int yi = i < y.length ? toInt(y[i]) : 0;
+            if (xi != yi) {
+                return xi - yi;
+            }
+        }
+        return 0;
+    }
+
+    private static int toInt(String s) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
     private void showAboutDialog() {
         int pad = Ui.dp(this, 18);
         LinearLayout card = new LinearLayout(this);
@@ -21263,7 +21346,8 @@ public class FreezeListActivity extends BaseActivity {
         featureTitle.setPadding(0, Ui.dp(this, 16), 0, 0);
         card.addView(featureTitle);
 
-        String featureText = "· 使用先知：需 root 或 shizuku、dhizuku，Root 模式可激活 LSPosed 进行功能增强，无联网；\n"
+        String featureText = "· 使用先知：需 root 或 shizuku、dhizuku授权，root 模式下可激活 LSPosed 进行功能增强；\n"
+                + "· 使用声明：凚不收集任何数据，仅在点击「检查更新」时联网访问 GitHub 版本页，其余时间完全离线运行，项目已开源；\n"
                 + "· 名单与标签：可自建、重命名、隐藏、排序并可设每次默认进入的标签页，长按标签页可重命名、排序等；\n"
                 + "· 白名单：加入白名单的应用无法被冻结 / 隐藏，除长按桌面图标与快捷方式的一键冻结外；\n"
                 + "· 关联应用：打开主可静默解冻副，冻结主也冻结副；\n"

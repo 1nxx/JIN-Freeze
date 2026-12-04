@@ -9,7 +9,7 @@
 
 ## 前言
 
-使用前提：需要 Root、Shizuku 或 Dhizuku 授权；应用本身不联网
+使用前提：需要 Root、Shizuku 或 Dhizuku 授权；应用仅在「检查更新」时访问 GitHub Releases，不收集任何数据
 
 ## 功能
 
