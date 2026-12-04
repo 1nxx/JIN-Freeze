@@ -459,6 +459,12 @@ public final class SwipeFreeze {
                 hiddenKeys.removeAll(drop);
             }
             root.put("hidden", new JSONArray(hiddenKeys));
+            // 每应用冻结方式偏好：pause=暂停、freeze=停用冻结；锁屏/划卡/后台定时按它决定通道
+            JSONObject styleObj = new JSONObject();
+            for (java.util.Map.Entry<String, String> e : FreezeStyle.all(context).entrySet()) {
+                styleObj.put(e.getKey(), e.getValue());
+            }
+            root.put("freeze_style", styleObj);
             root.put("packages", new JSONArray(pkgs));
 
             JSONObject tagsObj = new JSONObject();

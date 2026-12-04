@@ -648,6 +648,14 @@ public final class Ui {
     private static final int TAG_TINT_HOOKED = 0x0A1B2C42;
     /** 图标原始 tint，壁纸关掉时还原。 */
     private static final int TAG_ORIG_TINT = 0x0A1B2C43;
+    /**
+     * 文字原本是哪一档（1=主色 2=次要色）。深浅色切换后 values 与 values-night 的主/次色
+     * 可能都是深色，只比对颜色会把主色误判成次要色（表现为「名单为空」被压成浅灰）。
+     */
+    private static final int TAG_ORIG_ROLE = 0x0A1B2C44;
+    private static final int TAG_ORIG_TINT_ROLE = 0x0A1B2C45;
+    private static final int ROLE_PRIMARY = 1;
+    private static final int ROLE_SECONDARY = 2;
 
     /** 普通页面（选择应用等）：开了同步全局时按壁纸明暗统一文字/图标色。 */
     public static void tintPage(View root) {
@@ -679,15 +687,27 @@ public final class Ui {
             }
             Object saved = tv.getTag(TAG_ORIG_TEXT_COLOR);
             if (!(saved instanceof Integer)) {
-                saved = tv.getCurrentTextColor();
+                int cur = tv.getCurrentTextColor();
+                saved = cur;
                 tv.setTag(TAG_ORIG_TEXT_COLOR, saved);
+                // 首次记录时把「主色 / 次要色」的语义一起记住，后续不再靠颜色值比对
+                Object role = tv.getTag(TAG_ORIG_ROLE);
+                if (!(role instanceof Integer)) {
+                    int r = cur == color(c, R.color.text_primary) ? ROLE_PRIMARY
+                            : (cur == color(c, R.color.text_secondary) ? ROLE_SECONDARY : 0);
+                    if (r != 0) {
+                        tv.setTag(TAG_ORIG_ROLE, r);
+                    }
+                }
             }
             int orig = (Integer) saved;
             int target = orig;
             if (bmp != null) {
-                if (orig == color(c, R.color.text_primary)) {
+                Object roleObj = tv.getTag(TAG_ORIG_ROLE);
+                int role = roleObj instanceof Integer ? (Integer) roleObj : 0;
+                if (role == ROLE_PRIMARY) {
                     target = wallpaperFg(bmp, dim);
-                } else if (orig == color(c, R.color.text_secondary)) {
+                } else if (role == ROLE_SECONDARY) {
                     target = wallpaperFgSecondary(bmp, dim);
                 }
             }
@@ -705,15 +725,19 @@ public final class Ui {
                         && (cur == color(c, R.color.text_primary)
                         || cur == color(c, R.color.text_secondary))) {
                     iv.setTag(TAG_ORIG_TINT, cur);
+                    iv.setTag(TAG_ORIG_TINT_ROLE, cur == color(c, R.color.text_primary)
+                            ? ROLE_PRIMARY : ROLE_SECONDARY);
                     savedTint = cur;
                 }
                 if (savedTint instanceof Integer) {
                     int orig = (Integer) savedTint;
                     int target = orig;
                     if (bmp != null) {
-                        if (orig == color(c, R.color.text_primary)) {
+                        Object tintRoleObj = iv.getTag(TAG_ORIG_TINT_ROLE);
+                        int role = tintRoleObj instanceof Integer ? (Integer) tintRoleObj : 0;
+                        if (role == ROLE_PRIMARY) {
                             target = wallpaperFg(bmp, dim);
-                        } else if (orig == color(c, R.color.text_secondary)) {
+                        } else if (role == ROLE_SECONDARY) {
                             target = wallpaperFgSecondary(bmp, dim);
                         }
                     }

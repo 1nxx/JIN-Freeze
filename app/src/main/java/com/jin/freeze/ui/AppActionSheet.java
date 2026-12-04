@@ -154,6 +154,24 @@ public final class AppActionSheet {
         default void startMultiSelect() {
             // 默认空实现：不支持多选的页面不用 override
         }
+
+        /**
+         * 冻结/暂停互换入口的文案；返回 null 表示不显示（Dhizuku 只能暂停，不参与互换）。
+         * 文案由调用方按「该应用当前冻结方式」给出，点击后只改这一个应用，不改全局默认。
+         */
+        default String freezeStyleSwapLabel() {
+            return null;
+        }
+
+        /** 是否显示隐藏 / 取消隐藏入口：普通模式整行隐藏（已隐藏的应用仍保持隐藏态）。 */
+        default boolean allowHideAction() {
+            return true;
+        }
+
+        /** 就地切换当前应用的冻结方式：暂停 ↔ 停用冻结。 */
+        default void swapFreezeStyle() {
+            // 默认空实现
+        }
     }
 
     private AppActionSheet() {
@@ -258,8 +276,17 @@ public final class AppActionSheet {
             freezeText = "冻结";
         }
         addItem(c, content, sheet, freezeIcon, freezeText, actions::toggleFreeze, fg, iconFg);
-        // 隐藏与冻结/解冻相互独立：开了隐藏模式，或当前就是隐藏态时，额外给一行
-        if (actions.hideMode() || hidden) {
+        // 冻结/暂停方式互换：紧跟冻结/解冻，放在「隐藏」上面；文案由调用方按该应用当前冻结方式给出，
+        // 只改这一个应用，不动全局默认（一键冻结/底部冻结仍走设置里选的方式）
+        String swapLabel = actions.freezeStyleSwapLabel();
+        if (swapLabel != null) {
+            addItem(c, content, sheet,
+                    "暂停".equals(swapLabel) ? R.drawable.ic_qp_pause : R.drawable.ic_sc_fab_freeze,
+                    swapLabel, actions::swapFreezeStyle, fg, iconFg);
+        }
+        // 隐藏与冻结/解冻相互独立：开了隐藏模式，或当前就是隐藏态时，额外给一行；
+        // 普通模式整行不给（已隐藏的保持隐藏，但不能从这里取消）
+        if (actions.allowHideAction() && (actions.hideMode() || hidden)) {
             // 与列表角标、快面板「隐藏应用」同一套眼睛符号：隐藏带斜杠、取消隐藏不带斜杠
             addItem(c, content, sheet,
                     hidden ? R.drawable.ic_qp_eye : R.drawable.ic_qp_eye_hidden,
@@ -318,7 +345,6 @@ public final class AppActionSheet {
                     suspended ? "移除列表并取消暂停" : "移除列表并解冻",
                     actions::removeAndUnfreeze, fg, iconFg);
         }
-
         ScrollView sv = new ScrollView(c);
         // 去掉右侧滚动条：菜单内容变长时那条竖线既突兀又多出一条「尾巴」
         sv.setVerticalScrollBarEnabled(false);

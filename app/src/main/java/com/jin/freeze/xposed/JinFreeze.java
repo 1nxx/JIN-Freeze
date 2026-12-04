@@ -179,7 +179,8 @@ final class JinFreeze {
         if (!tomb.isEmpty() && JinHookConfig.tombTarget(pkg, userId)) {
             return ProcessFreezer.freeze(pkg, userId, tomb);
         }
-        if (!JinHookConfig.suspendMode()) {
+        // 冻结方式跟随每应用偏好：暂停的走 suspend，冻结的走 disable-user，没设置过跟随全局
+        if (!JinHookConfig.freezeStylePause(pkg, userId)) {
             return setDisabledUser(pkg, userId);
         }
         boolean ok = setSuspended(pkg, userId, true, SUSPEND_CALLER);

@@ -51,6 +51,8 @@ public final class JinHookConfig {
         final boolean suspend;
         /** 用户标记隐藏的实例键：划卡/锁屏遇到它们改走隐藏，不再冻结。 */
         final Set<String> hiddenIntent;
+        /** 每应用冻结方式：实例键 -> pause/freeze，划卡/锁屏/后台冻结按它决定通道。 */
+        final java.util.Map<String, String> freezeStyle;
         /** 应用回后台定时冻结开关（测试）。 */
         final boolean bgEnabled;
         /** 退到后台后的延时秒数，0 = 立即。 */
@@ -70,7 +72,8 @@ public final class JinHookConfig {
                  Set<String> packages, Map<String, Set<String>> tags,
                  Map<String, String> labels, Set<String> selected, Set<String> lockSelected,
                  boolean noLaunchBg, boolean silentOpen, boolean suspend,
-                 Set<String> hiddenIntent, boolean bgEnabled, int bgDelaySeconds,
+                 Set<String> hiddenIntent, java.util.Map<String, String> freezeStyle,
+                 boolean bgEnabled, int bgDelaySeconds,
                  Set<String> bgSelected, Set<String> tombSelected, Set<String> tombExempt,
                  Set<String> tombSystem, String tombMode) {
             this.enabled = enabled;
@@ -85,6 +88,7 @@ public final class JinHookConfig {
             this.silentOpen = silentOpen;
             this.suspend = suspend;
             this.hiddenIntent = hiddenIntent;
+            this.freezeStyle = freezeStyle;
             this.bgEnabled = bgEnabled;
             this.bgDelaySeconds = bgDelaySeconds;
             this.bgSelected = bgSelected;
@@ -450,11 +454,24 @@ public final class JinHookConfig {
                 }
             }
         }
+        java.util.Map<String, String> freezeStyle = new java.util.HashMap<>();
+        JSONObject styleObj = root.optJSONObject("freeze_style");
+        if (styleObj != null) {
+            java.util.Iterator<String> it = styleObj.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                String v = styleObj.optString(k, "");
+                if ("pause".equals(v) || "freeze".equals(v)) {
+                    freezeStyle.put(k, v);
+                }
+            }
+        }
         return new Snapshot(enabled, lockEnabled, lockDelaySeconds,
                 Collections.unmodifiableSet(packages),
                 Collections.unmodifiableMap(tags), Collections.unmodifiableMap(labels),
                 selected, lockSelected, noLaunchBg, silentOpen, suspend,
                 Collections.unmodifiableSet(hiddenIntent),
+                Collections.unmodifiableMap(freezeStyle),
                 bgEnabled, bgDelaySeconds, bgSelected, tombSelected, tombExempt, tombSystem,
                 tombMode);
     }
@@ -475,6 +492,31 @@ public final class JinHookConfig {
     public static boolean suspendMode() {
         Snapshot snap = snapshot();
         return snap != null && snap.suspend;
+    }
+
+    /**
+     * 该实例这次冻结该走暂停还是停用：每应用偏好优先，没设置过则跟随全局 suspend 开关。
+     * 分身没有 suspend 通道，一律返回 false。
+     */
+    public static boolean freezeStylePause(String pkg, int userId) {
+        Snapshot snap = snapshot();
+        if (userId != 0) {
+            return false;
+        }
+        if (snap == null) {
+            return false;
+        }
+        String style = snap.freezeStyle.get(instanceKey(pkg, userId));
+        if (style == null) {
+            style = snap.freezeStyle.get(pkg);
+        }
+        if ("pause".equals(style)) {
+            return true;
+        }
+        if ("freeze".equals(style)) {
+            return false;
+        }
+        return snap.suspend;
     }
 
     /** 该实例是否被用户标记为「隐藏」：划卡/锁屏遇到它改走隐藏，不再冻结。 */

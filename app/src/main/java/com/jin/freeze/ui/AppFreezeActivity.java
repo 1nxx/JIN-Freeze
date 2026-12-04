@@ -186,12 +186,24 @@ public class AppFreezeActivity extends BaseActivity {
         if (pageContent instanceof ViewGroup && ((ViewGroup) pageContent).getChildCount() > 0) {
             pageContent = ((ViewGroup) pageContent).getChildAt(0);
         }
-        android.graphics.drawable.Drawable wpBg = Ui.globalWallpaperBg(this);
-        if (wpBg != null && pageContent != null) {
-            pageContent.setBackground(wpBg);
+        if (Skin.liquid(this)) {
+            // 流光皮肤：铺一层色光在窗口最底层，页面底板让出来，色光才能透出来
+            installLiquidPageBg();
+            if (pageContent != null) {
+                pageContent.setBackground(null);
+            }
             final View gridView = findViewById(R.id.grid);
             if (gridView != null) {
                 gridView.post(() -> Ui.tintPage(gridView));
+            }
+        } else {
+            android.graphics.drawable.Drawable wpBg = Ui.globalWallpaperBg(this);
+            if (wpBg != null && pageContent != null) {
+                pageContent.setBackground(wpBg);
+                final View gridView = findViewById(R.id.grid);
+                if (gridView != null) {
+                    gridView.post(() -> Ui.tintPage(gridView));
+                }
             }
         }
 
@@ -1481,6 +1493,23 @@ public class AppFreezeActivity extends BaseActivity {
         return listKeys.contains(storageKey(a.pkg, a.userId));
     }
 
+    /** 流光皮肤铺底：与主界面同款 LiquidBgView，挂在窗口最底层。 */
+    private void installLiquidPageBg() {
+        ViewGroup decor = (ViewGroup) getWindow().getDecorView();
+        View existing = decor.findViewWithTag("liquid_page_bg");
+        if (existing instanceof LiquidBgView) {
+            ((LiquidBgView) existing).applyTheme();
+            return;
+        }
+        if (existing != null) {
+            return;
+        }
+        LiquidBgView bg = new LiquidBgView(this);
+        bg.setTag("liquid_page_bg");
+        decor.addView(bg, 0, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
     /** 与「冻结列表」里的移除入口同一语义：先摘名单与标签归属，再解冻；解冻失败单独报错。 */
     /** 仅从名单移除：不解冻、不卸载；标签归属与自定义顺序里的这一项一并清掉。 */
     private void removeOnlyFromList(App a) {
@@ -2033,6 +2062,12 @@ public class AppFreezeActivity extends BaseActivity {
     }
 
     /** 批量冻结/解冻选中的应用：逐条执行并汇总成功/失败，失败项带 pm 原始报错。 */
+    /** 全局「保留桌面图标」开关：没设置过偏好时用它兜底。 */
+    private boolean keepLauncherIcon() {
+        return getSharedPreferences("freeze_list", MODE_PRIVATE)
+                .getBoolean("keep_launcher_icon", false);
+    }
+
     private void runBatch(boolean freeze) {
         final List<App> targetApps = new ArrayList<>();
         for (App a : all) {
@@ -2062,11 +2097,29 @@ public class AppFreezeActivity extends BaseActivity {
             Set<String> degraded = new HashSet<>();
             for (App app : targetApps) {
                 String pkg = app.pkg;
-                PrivShell.Result r = execPm(pkg, app.userId, freeze);
+                // 冻结方式跟随每应用偏好：暂停组走 suspend，冻结组走 disable-user；Dhizuku 只能暂停
+                boolean pause = freeze && (dhizuku || AuthMode.isDhizuku(this)
+                        || (app.userId == 0 && com.jin.freeze.core.FreezeStyle.usePause(
+                                this, instanceKey(pkg, app.userId), pkg, keepLauncherIcon())));
+                PrivShell.Result r;
+                if (pause && app.userId == 0) {
+                    PrivShell.exec("pm enable --user 0 " + pkg + " >/dev/null 2>&1", 15);
+                    r = SuspendSupport.suspend(this, pkg, app.label);
+                    if (r != null && r.code == 0) {
+                        com.jin.freeze.core.FreezeStyle.set(this, instanceKey(pkg, app.userId),
+                                com.jin.freeze.core.FreezeStyle.PAUSE);
+                    }
+                } else {
+                    r = execPm(pkg, app.userId, freeze);
+                    if (freeze && app.userId == 0 && r != null && r.code == 0) {
+                        com.jin.freeze.core.FreezeStyle.set(this, instanceKey(pkg, app.userId),
+                                com.jin.freeze.core.FreezeStyle.FREEZE);
+                    }
+                }
                 results.put(instanceKey(pkg, app.userId), r);
                 // 分身实例使用带用户 ID 的 pm 命令；暂停降级暂只保留主用户路径。
                 // Dhizuku-only 没有 shell，冻结直接走暂停通道。
-                if (freeze && app.userId == 0
+                if (!pause && freeze && app.userId == 0
                         && (SuspendSupport.romBlocked(r.out)
                         || dhizuku || AuthMode.isDhizuku(this))) {
                     degraded.add(pkg);
@@ -2093,6 +2146,8 @@ public class AppFreezeActivity extends BaseActivity {
             Set<String> suspendedTruth = SuspendSupport.suspendedAmong(suspendCandidates);
             if (freeze) {
                 SuspendSupport.remember(this, suspendedTruth);
+                // 本轮写入的冻结方式偏好同步给 Xposed 层
+                com.jin.freeze.core.SwipeFreeze.syncAsync(this);
             } else {
                 Set<String> next = SuspendSupport.cached(this);
                 next.removeAll(suspendCandidates);

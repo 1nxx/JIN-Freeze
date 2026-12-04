@@ -363,23 +363,37 @@ public class QuickLaunchActivity extends Activity {
         // 一次 su + 限并发跑完整批：pm 每条都要拉起一个 app_process，
         // 串行几十条是秒级；并发 8 路能把整批压到一秒左右
         StringBuilder cmd = new StringBuilder();
+        // 按每应用偏好分组：暂停组走 suspend，冻结组走 disable-user（Dhizuku 只能暂停）。
+        // 解冻时 todo 全部都要撤（暂停态撤暂停 + 停用态 enable），不分组。
+        List<String> pauseTodo = new ArrayList<>();
+        List<String> disableTodo = new ArrayList<>();
+        if (freeze) {
+            for (String p : todo) {
+                if (dhizuku || com.jin.freeze.core.FreezeStyle.usePause(this, p, p, keepIcon)) {
+                    pauseTodo.add(p);
+                } else {
+                    disableTodo.add(p);
+                }
+            }
+        }
         // 保留桌面图标时暂停必须走 CLI（suspender=com.android.shell）：
         // root 下 pm suspend 的身份是 root，会把暂停记成不存在的包名，点灰图标时系统界面崩溃
-        boolean cliSuspend = freeze && keepIcon && PrivShell.mode() == PrivShell.Mode.ROOT;
+        boolean cliSuspend = freeze && !pauseTodo.isEmpty() && PrivShell.mode() == PrivShell.Mode.ROOT;
         if (!todo.isEmpty() && !dhizuku && !cliSuspend) {
-            cmd.append("i=0; for p in");
-            for (String p : todo) {
-                cmd.append(" '").append(p).append("'");
+            // 暂停组（非 root）：pm suspend；冻结组：pm disable-user；解冻：unsuspend + enable
+            for (String p : (freeze ? disableTodo : todo)) {
+                cmd.append("pm ").append(freeze ? "disable-user" : "enable")
+                        .append(" --user 0 ").append(p).append(" >/dev/null 2>&1 & ");
             }
-            cmd.append("; do ")
-                    .append(freeze
-                            ? (keepIcon
-                            ? "pm suspend --user 0 \"$p\" >/dev/null 2>&1 & "
-                            : "pm disable-user --user 0 \"$p\" >/dev/null 2>&1 & ")
-                            : "pm unsuspend --user 0 \"$p\" >/dev/null 2>&1; "
-                            + "pm enable --user 0 \"$p\" >/dev/null 2>&1 & ")
-                    .append("i=$((i+1)); ")
-                    .append("[ $((i%8)) -eq 0 ] && wait; done; wait; ");
+            for (String p : pauseTodo) {
+                cmd.append("pm suspend --user 0 ").append(p).append(" >/dev/null 2>&1 & ");
+            }
+            if (!freeze) {
+                for (String p : todo) {
+                    cmd.append("pm unsuspend --user 0 ").append(p).append(" >/dev/null 2>&1 & ");
+                }
+            }
+            cmd.append("wait; ");
         }
         // 分身：一律停用，不跟「保留桌面图标」走暂停通道。
         // 部分 ROM（MIUI 双开）会拒绝给 user 999 暂停，批量里又没有弹框可确认，
@@ -395,13 +409,13 @@ public class QuickLaunchActivity extends Activity {
         if (!cloneRun.isEmpty()) {
             cmd.append("wait");
         }
-        // 保留桌面图标 + root：整批交给同一个 CLI 进程暂停（一个进程处理完整份名单）
+        // 偏好暂停 + root：暂停组交给同一个 CLI 进程（身份 com.android.shell）
         if (cliSuspend) {
             java.util.Map<String, String> labels = new java.util.HashMap<>();
-            for (String p : todo) {
+            for (String p : pauseTodo) {
                 labels.put(p, labelOf(pm, p));
             }
-            SuspendSupport.cliBatch(this, todo, labels, true);
+            SuspendSupport.cliBatch(this, pauseTodo, labels, true);
         }
         PrivShell.Result result = cmd.length() == 0 ? null : PrivShell.exec(cmd.toString(), 120);
         if (!freeze && !todo.isEmpty()) {
@@ -480,7 +494,18 @@ public class QuickLaunchActivity extends Activity {
             if (done) {
                 ok++;
                 name = labelOf(pm, pkg);
+                // 冻结成功的包落偏好：暂停组记 pause、冻结组记 freeze（Dhizuku 全是暂停）
+                if (freeze) {
+                    com.jin.freeze.core.FreezeStyle.set(this, pkg,
+                            (dhizuku || pauseTodo.contains(pkg))
+                                    ? com.jin.freeze.core.FreezeStyle.PAUSE
+                                    : com.jin.freeze.core.FreezeStyle.FREEZE);
+                }
             }
+        }
+        // 本轮写入的冻结方式偏好同步给 Xposed 层（锁屏/划卡/后台定时读取）
+        if (freeze) {
+            com.jin.freeze.core.SwipeFreeze.syncAsync(this);
         }
         if (!cloneRun.isEmpty()) {
             Map<String, boolean[]> cloneAfter = cloneStates(cloneRun);
