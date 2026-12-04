@@ -800,6 +800,9 @@ public class FreezeListActivity extends BaseActivity {
     /** 「LSPosed特权」栏目头与内容：位置在「隐藏应用列表」之后，这里留着引用好重排。 */
     private LinearLayout lspSectionHead;
     private LinearLayout lspSectionBody;
+    /** 「Shizuku特权」栏目头与内容：同样排在「隐藏应用列表」之后，靠登记顺序定位。 */
+    private LinearLayout szSectionHead;
+    private LinearLayout szSectionBody;
     /** 设置面板里「隐藏半屏/全屏的标签文字」：全局美化打开后文案变成「隐藏标签文字」。 */
     private View settingsHideTabRowBox;
     /** 半屏专属开关行：小白条调节 / 隐藏状态栏（panelMode 时才创建）。 */
@@ -1098,7 +1101,7 @@ public class FreezeListActivity extends BaseActivity {
                 applyWallpaperBackground();
                 refreshGlobalSurfaceBg();
                 if (layoutWpState != null) {
-                    layoutWpState.setText("已设置");
+                    layoutWpState.setText("已设置（点击清除）");
                 }
             });
 
@@ -2057,6 +2060,11 @@ public class FreezeListActivity extends BaseActivity {
         if (fabGroup == null) {
             return;
         }
+        // 流光皮肤：底板是玻璃层，不能被壁纸磨砂底或主题圆底覆盖（否则按钮看着像没渲染）
+        if (Skin.liquid(this)) {
+            applyLiquidFabBackdrop();
+            return;
+        }
         if (wallpaperBitmap == null || fabBlurSource == null || fabBlurSource.isRecycled()) {
             // -1 表示已经恢复过主题底板，避免 layout 回调反复重设
             if (fabPlateKey != -1) {
@@ -2096,9 +2104,8 @@ public class FreezeListActivity extends BaseActivity {
         if (unfreezeFab != null && unfreezePlate != null) {
             unfreezeFab.setBackground(unfreezePlate);
         }
-        // 壁纸下底板不透明度按模糊度档位，但至少保留 55%：否则深色屏幕上 60% 的磨砂底
-        // 叠在深色壁纸/深色底上，圆底几乎看不见，表现为「按钮没反色」
-        int alpha = Math.round(255f * Math.max(55, fabWpBlurPct()) / 100f);
+        // 壁纸下底板的不透明度直接用模糊度档位：0 = 完全透明，100 = 不透明
+        int alpha = Math.round(255f * fabWpBlurPct() / 100f);
         if (fabGroup.getBackground() != null) {
             fabGroup.getBackground().mutate().setAlpha(alpha);
         }
@@ -2301,6 +2308,9 @@ public class FreezeListActivity extends BaseActivity {
             }
             applyLiquidFabBackdrop();
             refreshGlobalSurfaceBg();
+            // 页面文字/搜索框/标签/四角图标：切到流光是原地刷新，不重建 Activity，
+            // 这里必须重算一遍，否则会保留上一套壁纸反色（深壁纸白字压在浅色色光上看不见）
+            applyPageWallpaperTextColors();
             return;
         }
         removeLiquidPageBg();
@@ -2438,16 +2448,18 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 页面有壁纸背景时的主文字色：没有壁纸回落主题色。 */
     private int wpPageFg(int fallback) {
-        return wallpaperBitmap == null ? fallback : Ui.wallpaperFg(wallpaperBitmap, 100);
+        return pageOnWallpaper() ? Ui.wallpaperFg(wallpaperBitmap, 100) : fallback;
     }
 
     /** 页面有壁纸背景时的次要文字色。 */
     private int wpPageFgSecondary(int fallback) {
-        return wallpaperBitmap == null ? fallback : Ui.wallpaperFgSecondary(wallpaperBitmap, 100);
+        return pageOnWallpaper() ? Ui.wallpaperFgSecondary(wallpaperBitmap, 100) : fallback;
     }
 
     private boolean pageOnWallpaper() {
-        return wallpaperBitmap != null;
+        // 流光皮肤页面底是色光层，自定义壁纸并不显示，页面文字必须跟主题色；
+        // 否则深壁纸会把列表页文字反成白字，浅色流光上看不见
+        return wallpaperBitmap != null && !Skin.liquid(this);
     }
 
     /**
@@ -2660,7 +2672,7 @@ public class FreezeListActivity extends BaseActivity {
      * 没有壁纸按页面底色深浅判断，冷启动遮罩期间页面是实心底色，直接跟底色走。
      */
     private boolean fullBarIconsLight(boolean coldStartMask) {
-        if (wallpaperBitmap != null) {
+        if (pageOnWallpaper()) {
             return !Ui.wallpaperDark(wallpaperBitmap, 100);
         }
         if (coldStartMask) {
@@ -2884,38 +2896,24 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 已设置壁纸时点「当前」行：提示是否清除。 */
     private void showClearWallpaperDialog(final TextView stateView) {
+        // 标题用系统弹窗标题样式，和「主题皮肤 / 全屏风格」一致；正文单独用紧凑小字
+        TextView desc = Ui.text(this, "清除后设置页与列表恢复默认底色。", 12, Ui.TEXT_SECONDARY, false);
+        int padH = Ui.dp(this, 20);
+        desc.setPadding(padH, Ui.dp(this, 4), padH, Ui.dp(this, 4));
         AlertDialog d = new AlertDialog.Builder(this)
                 .setTitle("是否清除壁纸？")
-                .setMessage("清除后设置页与列表恢复默认底色。")
-                .setPositiveButton("清除", (dialog, which) -> {
+                .setView(desc)
+                .setNegativeButton("清除", (dialog, which) -> {
                     clearCustomWallpaper();
                     if (stateView != null) {
                         stateView.setText("未设置");
                         stateView.setTextColor(getColor(R.color.text_secondary));
                     }
                 })
-                .setNegativeButton("返回", null)
+                .setPositiveButton("返回", null)
                 .create();
         d.show();
         Ui.roundAlertDialog(d);
-        // 显式上色：深色模式下不能让系统弹窗自己决定，否则会出现深底深字
-        android.view.View alertTitle = d.findViewById(android.R.id.title);
-        if (alertTitle instanceof TextView) {
-            ((TextView) alertTitle).setTextColor(getColor(R.color.text_primary));
-        }
-        android.view.View alertMsg = d.findViewById(android.R.id.message);
-        if (alertMsg instanceof TextView) {
-            ((TextView) alertMsg).setTextColor(getColor(R.color.text_secondary));
-        }
-        // 按钮同样显式上色：深色底上系统默认的深色按钮字会整颗看不见
-        android.widget.Button positive = d.getButton(AlertDialog.BUTTON_POSITIVE);
-        if (positive != null) {
-            positive.setTextColor(getColor(R.color.blue));
-        }
-        android.widget.Button negative = d.getButton(AlertDialog.BUTTON_NEGATIVE);
-        if (negative != null) {
-            negative.setTextColor(getColor(R.color.text_secondary));
-        }
         applySettingsAlignment(d);
     }
 
@@ -2924,7 +2922,7 @@ public class FreezeListActivity extends BaseActivity {
         if (!panelMode) {
             return;
         }
-        int tint = wallpaperBitmap != null
+        int tint = pageOnWallpaper()
                 ? Ui.wallpaperFgSecondary(wallpaperBitmap, 100)
                 : getColor(R.color.text_secondary);
         tintHeaderIcon(R.id.panel_search, tint);
@@ -3066,7 +3064,7 @@ public class FreezeListActivity extends BaseActivity {
         if (panelMode || fullStyle() != 1) {
             return;
         }
-        int tint = wallpaperBitmap != null
+        int tint = pageOnWallpaper()
                 ? Ui.wallpaperFgSecondary(wallpaperBitmap, 100)
                 : getColor(R.color.text_secondary);
         tintHeaderIcon(R.id.full_bottom_search, tint);
@@ -5366,6 +5364,8 @@ public class FreezeListActivity extends BaseActivity {
             TextView tv = (TextView) v;
             tv.setText(text);
             tv.setTextColor(okValueColor(text, color));
+            // 语义变了（开蓝关灰）：清掉壁纸反色快照，让下一次布局按新状态重新取色
+            Ui.resetValueTint(tv);
         }
     }
 
@@ -6936,15 +6936,18 @@ public class FreezeListActivity extends BaseActivity {
         // 这里先对齐当前形态，弹窗才能取到对应那张壁纸
         WallpaperSource.setUiMode(srcMode());
         // 底部冻结/解冻按钮的深浅色底固定按主题反色（浅色浅蓝白圆底 + 蓝雪花），
-        // 不跟随「底部冻结按钮模糊度」档位压透明度，避免浅色下被压成灰块
-        if (fabGroup != null) {
-            fabGroup.setBackgroundResource(R.drawable.bg_fab_freeze);
-            // 浅色底上用不透明的同一张圆底，颜色由 values / values-night 自动反色
-            fabGroup.getBackground().mutate().setAlpha(255);
-        }
-        if (unfreezeFab != null) {
-            unfreezeFab.setBackgroundResource(R.drawable.bg_fab_freeze);
-            unfreezeFab.getBackground().mutate().setAlpha(255);
+        // 不跟随「底部冻结按钮模糊度」档位压透明度，避免浅色下被压成灰块。
+        // 只在「没有自定义壁纸、也不是流光」时套主题圆底：否则会把壁纸磨砂底 / 流光玻璃底覆盖掉。
+        if (!Skin.liquid(this) && wallpaperBitmap == null) {
+            if (fabGroup != null) {
+                fabGroup.setBackgroundResource(R.drawable.bg_fab_freeze);
+                // 浅色底上用不透明的同一张圆底，颜色由 values / values-night 自动反色
+                fabGroup.getBackground().mutate().setAlpha(255);
+            }
+            if (unfreezeFab != null) {
+                unfreezeFab.setBackgroundResource(R.drawable.bg_fab_freeze);
+                unfreezeFab.getBackground().mutate().setAlpha(255);
+            }
         }
         if (settingsSurfaceRoot != null) {
             Ui.applyDialogBg(settingsSurfaceRoot);
@@ -8583,8 +8586,8 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 页面背景上的分割线色：有壁纸时按壁纸明暗取，避免白线糊在白底、黑线糊在黑底。 */
     private int pageDividerColor() {
-        return wallpaperBitmap == null ? getColor(R.color.divider)
-                : Ui.wallpaperDivider(wallpaperBitmap, 100);
+        return pageOnWallpaper() ? Ui.wallpaperDivider(wallpaperBitmap, 100)
+                : getColor(R.color.divider);
     }
 
     /** 最近图标表头：上面一行图标，下面一条分割线；整块占满一行。 */
@@ -15430,9 +15433,10 @@ public class FreezeListActivity extends BaseActivity {
                     KEY_SETTINGS_SZ_COLLAPSED, null, null,
                     R.drawable.ic_qp_shizuku, "冻结走 Shizuku，免 root");
             addShizukuZoneSection(szBody);
-            // 与 LSPosed / 关联应用等一起归到「特殊功能」分区
-            okPermViews.add(szHead);
-            okPermViews.add(szBody);
+            // 与 LSPosed / 关联应用等一起归到「特殊功能」分区；
+            // 实际顺序由 okPermViews 的登记顺序决定，这里先留引用，等「隐藏应用列表」建好后再登记
+            szSectionHead = szHead;
+            szSectionBody = szBody;
         }
 
         // 自定义壁纸：作为背景层的底图，透明度/模糊仍由上面的背景滑块叠加；半屏与全屏各存各的。
@@ -15462,7 +15466,7 @@ public class FreezeListActivity extends BaseActivity {
         wpState.setTextColor(getColor(R.color.text_secondary));
         wpState.setGravity(Gravity.END);
         wpState.setText(wallpaperUri == null || wallpaperUri.isEmpty()
-                ? "未设置" : "已设置");
+                ? "未设置" : "已设置（点击清除）");
         wpCurRow.addView(wpState, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         layoutWpState = wpState;
@@ -15811,6 +15815,11 @@ public class FreezeListActivity extends BaseActivity {
                     R.drawable.ic_qp_eye_hidden, null);
             okPermViews.add(hlHead);
             okPermViews.add(hlBody);
+            // Shizuku 特权也排在隐藏应用列表之后（登记顺序决定 okArrangeAccordion 的重排结果）
+            if (szSectionHead != null && szSectionBody != null) {
+                okPermViews.add(szSectionHead);
+                okPermViews.add(szSectionBody);
+            }
             // LSPosed 特权排在隐藏应用列表之后：addView 位置和 okPermViews 登记顺序一起挪，
             // 否则 okArrangeAccordion 会按登记顺序把它排回白名单前面
             if (lspFrameworkPresent() && geekMode

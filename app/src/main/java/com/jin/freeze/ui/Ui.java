@@ -453,7 +453,8 @@ public final class Ui {
      * 暗壁纸 → 浅色圈；亮壁纸 → 深色圈；没壁纸跟主题（白天浅圈、夜间深圈）。
      */
     public static android.graphics.drawable.Drawable okBadgeBg(Context c) {
-        android.graphics.Bitmap bmp = WallpaperSource.globalBitmap(c);
+        // 流光下壁纸被忽略，标识底跟主题走
+        android.graphics.Bitmap bmp = Skin.liquid(c) ? null : WallpaperSource.globalBitmap(c);
         boolean lightDisc;
         if (bmp != null) {
             lightDisc = wallpaperDark(bmp, WallpaperSource.globalBrightness(c));
@@ -470,7 +471,7 @@ public final class Ui {
 
     /** 圆形标识里的图标色：跟 okBadgeBg 反衬，浅圈深标、深圈浅标。 */
     public static int okBadgeIconColor(Context c) {
-        android.graphics.Bitmap bmp = WallpaperSource.globalBitmap(c);
+        android.graphics.Bitmap bmp = Skin.liquid(c) ? null : WallpaperSource.globalBitmap(c);
         boolean lightDisc = bmp != null
                 ? wallpaperDark(bmp, WallpaperSource.globalBrightness(c))
                 : !Skin.night(c);
@@ -654,6 +655,8 @@ public final class Ui {
      */
     private static final int TAG_ORIG_ROLE = 0x0A1B2C44;
     private static final int TAG_ORIG_TINT_ROLE = 0x0A1B2C45;
+    /** 状态值（已开启/已关闭等）的原始色：壁纸底上按「蓝色=开 / 灰色=关」重新取色。 */
+    private static final int TAG_ORIG_VALUE_COLOR = 0x0A1B2C46;
     private static final int ROLE_PRIMARY = 1;
     private static final int ROLE_SECONDARY = 2;
 
@@ -665,12 +668,22 @@ public final class Ui {
     /** 一次取好壁纸与明暗度，整棵树共用。 */
     private static void tintTree(View root) {
         Context c = root.getContext();
-        android.graphics.Bitmap bmp = WallpaperSource.globalBitmap(c);
+        // 流光皮肤下自定义壁纸被忽略：底是色光玻璃，若还按看不见的壁纸反色，
+        // 浅色流光会被反成白字（深色流光反而看着正常）
+        android.graphics.Bitmap bmp = Skin.liquid(c) ? null : WallpaperSource.globalBitmap(c);
         tintForWallpaper(root, c, bmp, WallpaperSource.globalBrightness(c));
     }
 
-    /**
-     * 按壁纸明暗统一切换正文/次要文字色（只换主题主/次文字色，蓝色等的强调色保持原样）；
+    /** 状态值被业务代码改写后调用：清掉旧快照，下次布局按新语义重新反色。 */
+    public static void resetValueTint(TextView tv) {
+        if (tv == null) {
+            return;
+        }
+        tv.setTag(TAG_ORIG_VALUE_COLOR, null);
+        tv.post(() -> tintTree(tv));
+    }
+
+    /** 按壁纸明暗统一切换正文/次要文字色（只换主题主/次文字色，蓝色等的强调色保持原样）；
      * 没有壁纸底时还原成原始色。
      */
     private static void tintForWallpaper(View v, Context c, android.graphics.Bitmap bmp, int dim) {
@@ -680,9 +693,26 @@ public final class Ui {
         }
         if (v instanceof TextView) {
             TextView tv = (TextView) v;
-            // 状态值（已开启/已关闭）配色只认 okValueColor 口径，壁纸/还原都不能改它；
-            // 否则布局监听会把刚点成蓝色的「已开启」按首次快照刷回灰色
+            // 状态值（已开启/已关闭）配色只认 okValueColor 口径：壁纸/还原都不能改它别的语义，
+            // 但压在壁纸底上必须跟着反色，否则深壁纸下「已关闭」的灰字直接看不见。
             if ("ok_val".equals(tv.getTag())) {
+                int cur = tv.getCurrentTextColor();
+                Object savedVal = tv.getTag(TAG_ORIG_VALUE_COLOR);
+                if (!(savedVal instanceof Integer)) {
+                    savedVal = cur;
+                    tv.setTag(TAG_ORIG_VALUE_COLOR, cur);
+                }
+                int origVal = (Integer) savedVal;
+                int target = origVal;
+                if (bmp != null) {
+                    // 蓝色代表「开」，反成壁纸高对比色；灰色代表「关」，反成次要色
+                    target = origVal == color(c, R.color.blue)
+                            ? wallpaperFg(bmp, dim)
+                            : wallpaperFgSecondary(bmp, dim);
+                }
+                if (cur != target) {
+                    tv.setTextColor(target);
+                }
                 return;
             }
             Object saved = tv.getTag(TAG_ORIG_TEXT_COLOR);
@@ -760,14 +790,14 @@ public final class Ui {
      * 开了同步全局就按壁纸明暗自动取白/黑，否则用主题主色；构建富文本时直接用它。
      */
     public static int wpPrimary(Context c) {
-        android.graphics.Bitmap bmp = WallpaperSource.globalBitmap(c);
+        android.graphics.Bitmap bmp = Skin.liquid(c) ? null : WallpaperSource.globalBitmap(c);
         return bmp == null ? color(c, R.color.text_primary)
                 : wallpaperFg(bmp, WallpaperSource.globalBrightness(c));
     }
 
     /** 富文本在壁纸底上的次要色：与主色同一套明暗判断。 */
     public static int wpSecondary(Context c) {
-        android.graphics.Bitmap bmp = WallpaperSource.globalBitmap(c);
+        android.graphics.Bitmap bmp = Skin.liquid(c) ? null : WallpaperSource.globalBitmap(c);
         return bmp == null ? color(c, R.color.text_secondary)
                 : wallpaperFgSecondary(bmp, WallpaperSource.globalBrightness(c));
     }
@@ -946,6 +976,16 @@ public final class Ui {
             return;
         }
         applyDialogBg(panel);
+        // 系统 AlertDialog 的标题用的是平台主题色，不是我们的 text_primary：
+        // 壁纸反色按「主色/次要色」识别，认不出它就一直黑字压在深壁纸上。
+        // 这里先归一到主题主色并清掉旧快照，之后的统一下发就能正常反色。
+        int titleId = panel.getResources().getIdentifier("alertTitle", "id", "android");
+        View alertTitle = titleId != 0 ? panel.findViewById(titleId) : null;
+        if (alertTitle instanceof TextView) {
+            alertTitle.setTag(TAG_ORIG_TEXT_COLOR, null);
+            alertTitle.setTag(TAG_ORIG_ROLE, null);
+            ((TextView) alertTitle).setTextColor(color(panel.getContext(), R.color.text_primary));
+        }
         // 系统 AlertDialog 的按钮色不跟随我们的主题：夜间会变成深底深字，统一改成蓝色
         final View tintPanel = panel;
         tintAlertButtons(tintPanel);
