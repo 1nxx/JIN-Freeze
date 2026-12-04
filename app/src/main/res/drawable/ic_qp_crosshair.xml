@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底部按钮仅冻/解当前列表：准星（当前位置）。外环 + 中心点 + 上下左右四根刻度棒，
+     按 24 格等比还原参考图，线宽收紧到与面板其它线条图标一致；颜色由 tint 决定。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 外环 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,12m-8.6,0a8.6,8.6 0 1,0 17.2,0a8.6,8.6 0 1,0 -17.2,0"
+        android:strokeColor="#000000"
+        android:strokeWidth="1.8" />
+    <!-- 中心点 -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M12,12m-2.0,0a2.0,2.0 0 1,0 4.0,0a2.0,2.0 0 1,0 -4.0,0" />
+    <!-- 上刻度 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,2.2L12,7.2"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.9" />
+    <!-- 下刻度 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,16.8L12,21.8"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.9" />
+    <!-- 左刻度 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M2.2,12L7.2,12"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.9" />
+    <!-- 右刻度 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M16.8,12L21.8,12"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.9" />
+</vector>

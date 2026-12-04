@@ -510,8 +510,8 @@ public class FreezeListActivity extends BaseActivity {
         /** 即停Lite 方式标识（v1/v2/kill/api）：未冻结应用显示，排在雪花右侧、名称左侧。 */
         TextView tombBadge;
         View badge;
-        /** 隐藏标识：隐藏应用模式下显示在图标右下角的 ×。 */
-        TextView hiddenBadge;
+        /** 隐藏标识：隐藏应用模式下显示在图标右下角的「眼睛斜杠」角标。 */
+        ImageView hiddenBadge;
         /** 白名单标识：灰化/半灰半彩图标时固定在图标右下角。 */
         ImageView whiteBadge;
         Item item;
@@ -2917,7 +2917,9 @@ public class FreezeListActivity extends BaseActivity {
                 // 关键：去掉 minimumWidth 的撑宽，否则 1～3 个字时文字会在被撑宽的框里居中显示
                 titleView.setMinimumWidth(0);
                 lp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
-                lp.leftMargin = Ui.dp(this, 26); // 14dp（搜索容器 paddingStart）+ 12dp（搜索框 marginStart）
+                // 14dp（搜索容器 paddingStart）+ 12dp（搜索框 marginStart）= 26dp 是搜索框左缘对齐位；
+                // 再 +4.4dp 是用户按 PS 微调后的最终位置（1280px 宽屏上文字左沿 x=103px，原 26dp 落在 x=89px）
+                lp.leftMargin = Ui.dp(this, 30.4f);
                 titleView.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                 titleView.setTextAlignment(View.TEXT_ALIGNMENT_GRAVITY); // 文字对齐跟随 gravity，防止被主题/皮肤设成居中
                 // 保留长按热区：右侧补 24dp padding，不影响文字左边缘
@@ -4749,7 +4751,7 @@ public class FreezeListActivity extends BaseActivity {
             return;
         }
         java.util.List<AppActionSheet.TextItem> items = new java.util.ArrayList<>();
-        items.add(new AppActionSheet.TextItem(R.drawable.ic_action_tag, "重命名", null,
+        items.add(new AppActionSheet.TextItem(R.drawable.ic_action_edit, "重命名", null,
                 () -> showTabNameDialog(t, this::renderTabBar)));
         // 只认显式设过的默认：没有设置时 defaultTabId() 会回落到第一个标签，
         // 这里不能拿它判断，否则永远显示「已开启」且点一下就变成取消
@@ -4760,7 +4762,7 @@ public class FreezeListActivity extends BaseActivity {
         items.add(new AppActionSheet.TextItem(R.drawable.ic_add, "新建标签", null,
                 () -> showTabNameDialog(null, null)));
         // 隐藏该标签：与设置页「标签设定」里取消勾选完全一致（至少保留一个、当前标签被隐藏后切到第一个可见标签）
-        items.add(new AppActionSheet.TextItem(R.drawable.ic_qp_eye_off, "隐藏该标签", null, () -> {
+        items.add(new AppActionSheet.TextItem(R.drawable.ic_action_tag_off, "隐藏该标签", null, () -> {
             if (t.visible && visibleTabCount() == 1) {
                 toast("至少保留一个标签");
                 return;
@@ -7711,15 +7713,11 @@ public class FreezeListActivity extends BaseActivity {
         badge.setLayoutParams(bLp);
         iconBox.addView(badge);
 
-        // 隐藏应用模式：已隐藏的图标在右下角打红 ×
-        TextView hiddenBadge = new TextView(this);
-        hiddenBadge.setText("×");
-        hiddenBadge.setTextColor(0xFFFFFFFF);
-        hiddenBadge.setTextSize(13);
-        hiddenBadge.setGravity(Gravity.CENTER);
-        hiddenBadge.setBackgroundResource(R.drawable.bg_remove_badge);
+        // 隐藏应用模式：已隐藏的图标在右下角打「眼睛斜杠」角标（深灰圆底，20dp）
+        ImageView hiddenBadge = new ImageView(this);
+        hiddenBadge.setImageResource(R.drawable.ic_hidden_badge);
         FrameLayout.LayoutParams hLp = new FrameLayout.LayoutParams(
-                Ui.dp(this, 18), Ui.dp(this, 18));
+                Ui.dp(this, 20), Ui.dp(this, 20));
         hLp.gravity = Gravity.BOTTOM | Gravity.END;
         hLp.bottomMargin = Ui.dp(this, 1);
         hLp.rightMargin = Ui.dp(this, 1);
@@ -8477,9 +8475,9 @@ public class FreezeListActivity extends BaseActivity {
         boolean showBadge = editMode || (panelMode && quickRemove && !moveMode);
         cell.badge.setVisibility(showBadge ? View.VISIBLE : View.GONE);
         if (cell.hiddenBadge != null) {
-            // 隐藏应用模式被磁贴临时关闭时，× 标识变灰（应用已临时取消隐藏，名单仍记着）
-            cell.hiddenBadge.setBackgroundTintList(ColorStateList.valueOf(
-                    hideMode ? 0xFFFF3B30 : 0xFF9E9E9E));
+            // 隐藏应用模式被磁贴临时关闭时，角标降到半透明（应用已临时取消隐藏，名单仍记着）。
+            // 图标本身是固定配色的 vector，不能像原来的文字叉那样用背景 tint 变灰，改压透明度
+            cell.hiddenBadge.setAlpha(hideMode ? 1f : 0.4f);
             cell.hiddenBadge.setVisibility(it.hidden ? View.VISIBLE : View.GONE);
             if (it.hidden
                     && cell.hiddenBadge.getLayoutParams() instanceof FrameLayout.LayoutParams) {
@@ -9247,7 +9245,7 @@ public class FreezeListActivity extends BaseActivity {
                 () -> batchUnfreeze(), sheet, fg, iconFg, content, true);
         // 隐藏与冻结/解冻相互独立：开了隐藏模式时额外给一组隐藏操作
         if (hideMode) {
-            batchItem(R.drawable.ic_qp_eye_off, "隐藏（" + unfrozenCnt + "）",
+            batchItem(R.drawable.ic_qp_eye_hidden, "隐藏（" + unfrozenCnt + "）",
                     () -> batchHide(), sheet, fg, iconFg, content, true);
             batchItem(R.drawable.ic_qp_eye, "取消隐藏（" + hiddenCnt + "）",
                     () -> batchUnhide(), sheet, fg, iconFg, content, true);
@@ -13625,7 +13623,7 @@ public class FreezeListActivity extends BaseActivity {
         sizeLabel.setText("图标大小：" + (sizeBar.getProgress() + iconSizeMinDp()) + "dp");
 
         // OK 菜单风格开关行：标题/副标题 + 右侧「已开启/已关闭」，点整行切换并原地刷新
-        LinearLayout nameRow = okRow(R.drawable.ic_qp_name, "显示应用名称",
+        LinearLayout nameRow = okRow(R.drawable.ic_qp_letter_a, "显示应用名称",
                 "列表格子里显示应用名", showName ? "已开启" : "已关闭",
                 showName ? getColor(R.color.blue) : null, v -> {
                     showName = !showName;
@@ -13652,7 +13650,7 @@ public class FreezeListActivity extends BaseActivity {
 
         // 底部按钮仅冻/解当前列表：标签栏可见时长按标签就能切换，设置里不显示；
         // 勾选「隐藏标签页文字」收起标签行、或没有可见标签时才露出，并随勾选实时变化
-        LinearLayout tabOnlyRow = okRow(R.drawable.ic_shortcut_freeze,
+        LinearLayout tabOnlyRow = okRow(R.drawable.ic_qp_crosshair,
                 "底部按钮仅冻/解当前列表", "标签栏可见时长按标签也能切换",
                 batchCurrentTabOnly ? "已开启" : "已关闭",
                 batchCurrentTabOnly ? getColor(R.color.blue) : null, v -> {
@@ -13865,7 +13863,7 @@ public class FreezeListActivity extends BaseActivity {
 
         // 隐藏标签页文字：半屏与全屏各自独立，只收起标签名那一排视图，列表与手势不受影响；
         // 全屏里这一行还放着布局/备份/恢复，收起后它们仍贴右
-        LinearLayout hideRowBox = okRow(R.drawable.ic_action_tag,
+        LinearLayout hideRowBox = okRow(R.drawable.ic_qp_letter_a_off,
                 hideTabRowLabel(), "只收起标签名那一排，列表与手势不受影响",
                 hideTabRow ? "已开启" : "已关闭",
                 hideTabRow ? getColor(R.color.blue) : null, v -> {
@@ -15017,7 +15015,7 @@ public class FreezeListActivity extends BaseActivity {
         hlTitle.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 2));
         final LinearLayout hlBody = new LinearLayout(this);
         hlBody.setOrientation(LinearLayout.VERTICAL);
-        layoutHiddenListEntry = okRow(R.drawable.ic_qp_robot_off, "隐藏应用",
+        layoutHiddenListEntry = okRow(R.drawable.ic_qp_eye_hidden, "隐藏应用",
                 "已隐藏的应用可以在这里取消隐藏", hiddenListKeys().size() + " 个", null,
                 v -> openHiddenListWithHint());
         okRowSmallTitle(layoutHiddenListEntry);
@@ -15025,7 +15023,7 @@ public class FreezeListActivity extends BaseActivity {
         hlBody.addView(layoutHiddenListEntry);
         LinearLayout hlHead = collapsibleHead(hlTitle, hlBody, KEY_SETTINGS_HL_COLLAPSED,
                 null, null,
-                R.drawable.ic_qp_robot_off, null);
+                R.drawable.ic_qp_eye_hidden, null);
         okPermViews.add(hlHead);
         okPermViews.add(hlBody);
 
@@ -17411,10 +17409,12 @@ public class FreezeListActivity extends BaseActivity {
     /** 快面板「＋」选择器的分组目录：每组首项是组名，其余是条目 id，顺序即展示顺序。 */
     private static String[][] quickPanelCatalog() {
         return new String[][]{
-                {"个性设置", "default_form", "show_name", "hide_toasts", "dismiss",
-                        "hide_tab_row", "batch_tab_only", "panel_handle", "hide_status_bar",
-                        "hide_recents", "gesture_enabled", "quick_panel_enabled"},
-                {"专属LSPosed", "swipe_freeze", "lock_freeze"},
+                {"个性设置", "default_form", "height_adjust", "show_name", "hide_toasts",
+                        "panel_handle", "hide_status_bar", "recent_icons", "dismiss",
+                        "batch_tab_only", "hide_tab_row", "hide_recents",
+                        "gesture_enabled", "quick_panel_enabled"},
+                {"专属LSPosed", "swipe_freeze", "lock_freeze", "bg_freeze", "tomb_lite",
+                        "silent_open", "no_launch_bg"},
                 {"专属shizuku", "sz_swipe", "sz_lock", "sz_bg"},
                 {"特殊模式", "tomb", "tomb_exempt", "whitelist", "hidden", "pair"},
         };
@@ -17438,8 +17438,12 @@ public class FreezeListActivity extends BaseActivity {
         switch (id) {
             case "default_form":
                 return panelMode ? "默认半屏列表" : "默认全屏列表";
+            case "height_adjust":
+                return "面板未展开高度调节";
             case "show_name":
                 return "显示应用名称";
+            case "recent_icons":
+                return "列表显示最近打开应用";
             case "hide_toasts":
                 return "去掉 toast 提示";
             case "dismiss":
@@ -17463,9 +17467,17 @@ public class FreezeListActivity extends BaseActivity {
             case "edge_only":
                 return "仅在屏幕边缘触发上下滑";
             case "swipe_freeze":
-                return "划卡冻结";
+                return lspChannelName("划卡") + "（lsposed）";
             case "lock_freeze":
-                return "锁屏冻结";
+                return lspChannelName("锁屏") + "（lsposed）";
+            case "bg_freeze":
+                return lspChannelName("后台定时") + "（lsposed）";
+            case "tomb_lite":
+                return "列表即停Lite（lsposed）";
+            case "silent_open":
+                return "静默打开置灰图标（lsposed）";
+            case "no_launch_bg":
+                return "消除启动白底（lsposed）";
             case "sz_swipe":
                 return channelActionName("划卡") + "（Shizuku）";
             case "sz_lock":
@@ -17565,6 +17577,10 @@ public class FreezeListActivity extends BaseActivity {
                 return panelHideStatusBar;
             case "hide_recents":
                 return panelHideRecents;
+            case "height_adjust":
+                return prefs().getBoolean(KEY_LAYOUT_HEIGHT_ADJUST, false);
+            case "recent_icons":
+                return showRecentIcons;
             case "quick_remove":
                 return quickRemove;
             case "gesture_enabled":
@@ -17575,6 +17591,12 @@ public class FreezeListActivity extends BaseActivity {
                 return SwipeFreeze.enabled(this);
             case "lock_freeze":
                 return SwipeFreeze.lockEnabled(this);
+            case "bg_freeze":
+                return SwipeFreeze.bgFreezeEnabled(this);
+            case "silent_open":
+                return SwipeFreeze.silentOpenEnabled(this);
+            case "no_launch_bg":
+                return SwipeFreeze.noLaunchBg(this);
             case "sz_swipe":
                 return ShizukuLite.enabled(this);
             case "sz_lock":
@@ -17696,6 +17718,40 @@ public class FreezeListActivity extends BaseActivity {
                 syncRecentsExclusion();
                 break;
             }
+            case "height_adjust": {
+                prefs().edit().putBoolean(KEY_LAYOUT_HEIGHT_ADJUST, on).apply();
+                if (layoutHeightRow != null) {
+                    layoutHeightRow.setVisibility(on ? View.VISIBLE : View.GONE);
+                }
+                // 快面板自己顶部那条高度滑块是建窗时按开关插进去的，改完要重开面板才同步
+                dismissQuickPanel();
+                main.postDelayed(this::showQuickPanel, 140);
+                break;
+            }
+            case "recent_icons": {
+                showRecentIcons = on;
+                prefs().edit().putBoolean(KEY_RECENT_ICONS, on).apply();
+                render();
+                if (on) {
+                    scrollToTop();
+                }
+                break;
+            }
+            case "bg_freeze": {
+                SwipeFreeze.setBgFreezeEnabled(this, on);
+                SwipeFreeze.syncAsync(this);
+                break;
+            }
+            case "silent_open": {
+                SwipeFreeze.setSilentOpenEnabled(this, on);
+                SwipeFreeze.syncAsync(this);
+                break;
+            }
+            case "no_launch_bg": {
+                SwipeFreeze.setNoLaunchBg(this, on);
+                SwipeFreeze.syncAsync(this);
+                break;
+            }
             case "quick_remove": {
                 setQuickRemove(on);
                 break;
@@ -17718,6 +17774,36 @@ public class FreezeListActivity extends BaseActivity {
             default:
                 break;
         }
+    }
+
+    /**
+     * 专属LSPosed 的开关在快面板里首次开启时，先弹与设置页同一份说明（同一个 key，
+     * 用户在设置页选过「不再提醒」这里也不再打扰）。返回 true 表示已交给弹窗处理。
+     */
+    private boolean quickPanelHintFirst(String id, Runnable after) {
+        String key;
+        String body;
+        switch (id) {
+            case "bg_freeze":
+                key = "lsp_bg";
+                body = lspBgHint();
+                break;
+            case "silent_open":
+                key = "lsp_silent";
+                body = lspSilentHint();
+                break;
+            case "no_launch_bg":
+                key = "lsp_nobg";
+                body = lspNoLaunchBgHint();
+                break;
+            default:
+                return false;
+        }
+        if (quickPanelToggleOn(id)) {
+            return false;
+        }
+        showEnableHint(key, body, after, null);
+        return true;
     }
 
     /** 滑块体：数值 label + SeekBar，行为体逐字复制 showLayoutDialog 对应滑块的 listener。 */
@@ -18572,6 +18658,12 @@ public class FreezeListActivity extends BaseActivity {
                 }, null);
                 return;
             }
+            if (quickPanelHintFirst(id, () -> {
+                quickPanelToggle(id);
+                rebuildQuickPanelContent();
+            })) {
+                return;
+            }
             quickPanelToggle(id);
             rebuildQuickPanelContent();
         });
@@ -18626,12 +18718,21 @@ public class FreezeListActivity extends BaseActivity {
         if ("panel_handle".equals(id) || "hide_status_bar".equals(id)) {
             return panelMode;
         }
+        // 「面板未展开高度调节」只服务全屏（半屏有小白条），设置页也只在全屏列这一行
+        if ("height_adjust".equals(id)) {
+            return !panelMode;
+        }
         switch (id) {
             case "swipe_freeze":
             case "lock_freeze":
+            case "bg_freeze":
+            case "tomb_lite":
+            case "silent_open":
+            case "no_launch_bg":
             case "tomb":
             case "tomb_exempt":
-                // 专属 LSPosed（划卡/锁屏/即停）要 root 写系统配置，Shizuku/Dhizuku 下没有这些功能
+                // 专属 LSPosed（划卡/锁屏/后台定时/即停/静默打开/消白底）要 root 写系统配置，
+                // Shizuku/Dhizuku 下没有这些功能
                 return SwipeFreeze.hasRoot();
             case "hidden":
                 // 隐藏应用列表需要 root、以 root 运行的 Shizuku 或 Dhizuku
@@ -18711,22 +18812,26 @@ public class FreezeListActivity extends BaseActivity {
             case "default_form":
                 return panelMode ? R.drawable.ic_qp_half : R.drawable.ic_qp_full;
             case "show_name":
-                return R.drawable.ic_qp_name;
+                return R.drawable.ic_qp_letter_a;
             case "hide_toasts":
                 return R.drawable.ic_close;
             case "dismiss":
                 return R.drawable.ic_qp_collapse;
             case "hide_tab_row":
-                return R.drawable.ic_qp_eye_off;
+                return R.drawable.ic_qp_letter_a_off;
             case "batch_tab_only":
             case "tab_settings":
-                return R.drawable.ic_action_tag;
+                return R.drawable.ic_qp_crosshair;
             case "panel_handle":
                 return R.drawable.ic_drag_handle;
             case "hide_status_bar":
                 return R.drawable.ic_chevron_up;
             case "hide_recents":
                 return R.drawable.ic_qp_recents_off;
+            case "height_adjust":
+                return R.drawable.ic_qp_half;
+            case "recent_icons":
+                return R.drawable.ic_qp_recents;
             case "gesture_enabled":
                 return R.drawable.ic_qp_hold;
             case "quick_panel_enabled":
@@ -18735,6 +18840,13 @@ public class FreezeListActivity extends BaseActivity {
                 return R.drawable.ic_qp_recents;
             case "lock_freeze":
                 return R.drawable.ic_qp_lock;
+            case "bg_freeze":
+            case "no_launch_bg":
+                return R.drawable.ic_qp_lsposed_official;
+            case "tomb_lite":
+                return R.drawable.ic_tomb_lite_panel;
+            case "silent_open":
+                return R.drawable.ic_action_run;
             case "sz_swipe":
             case "sz_lock":
             case "sz_bg":
@@ -18748,7 +18860,7 @@ public class FreezeListActivity extends BaseActivity {
             case "whitelist":
                 return R.drawable.ic_action_whitelist;
             case "hidden":
-                return R.drawable.ic_qp_robot_off;
+                return R.drawable.ic_qp_eye_hidden;
             case "pair":
                 return R.drawable.ic_qp_link;
             case "select":
@@ -19330,6 +19442,12 @@ public class FreezeListActivity extends BaseActivity {
                     }, null);
                     return;
                 }
+                if (quickPanelHintFirst(id, () -> {
+                    quickPanelToggle(id);
+                    rebuildQuickPanelContent();
+                })) {
+                    return;
+                }
                 quickPanelToggle(id);
                 rebuildQuickPanelContent();
             });
@@ -19421,7 +19539,11 @@ public class FreezeListActivity extends BaseActivity {
         return wrap;
     }
 
-    /** 快面板行内文案：白名单 / 隐藏列表在选择器里带「列表」，面板里只显示短名。 */
+    /**
+     * 快面板行内文案：比「＋」选择器更短。
+     * 白名单 / 隐藏列表在选择器里带「列表」，面板里只显示短名；
+     * 专属LSPosed 的开关只留动作词，不把「/隐藏」带进面板（选择器里仍显示详细名）。
+     */
     private String quickPanelRowText(String id) {
         if ("tomb".equals(id)) {
             // 标记形式：即停 + 当前方式，例如 v2 → 即停V2
@@ -19437,12 +19559,26 @@ public class FreezeListActivity extends BaseActivity {
         if ("hidden".equals(id)) {
             return "隐藏应用";
         }
-        return quickPanelItemText(id).toString();
+        switch (id) {
+            case "swipe_freeze":
+                return channelActionName("划卡") + "（lsposed）";
+            case "lock_freeze":
+                return channelActionName("锁屏") + "（lsposed）";
+            case "bg_freeze":
+                return "后台定时（lsposed）";
+            case "tomb_lite":
+                // 面板里只留「列表即停」，Lite 与来源都放到「＋」选择器里显示
+                return "列表即停";
+            default:
+                return quickPanelItemText(id).toString();
+        }
     }
 
     /** 条目是否是开关类：个性设置组 + 专属LSPosed / 专属shizuku 的开关。 */
     private static boolean quickPanelIsToggle(String id) {
         if ("swipe_freeze".equals(id) || "lock_freeze".equals(id)
+                || "bg_freeze".equals(id) || "silent_open".equals(id)
+                || "no_launch_bg".equals(id)
                 || "sz_swipe".equals(id) || "sz_lock".equals(id) || "sz_bg".equals(id)) {
             return true;
         }
@@ -20032,6 +20168,10 @@ public class FreezeListActivity extends BaseActivity {
     /** 入口条目行为：先 dismiss 快面板，再打开对应弹窗/页面（与设置弹窗「其他」组一致）。 */
     private void quickPanelRunEntry(String id) {
         switch (id) {
+            case "tomb_lite":
+                // 快面板里没有那一行可原地刷新，传 null（okSetValue 对 null 行是空操作）
+                showTombLiteDialog(null);
+                break;
             case "tab_settings":
                 prefs().edit().putBoolean(KEY_SETTINGS_TAB_COLLAPSED, false).apply();
                 showLayoutDialog();

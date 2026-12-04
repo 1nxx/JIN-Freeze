@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 隐藏应用（单色线稿）：与列表图标右下角角标 ic_hidden_badge 同一符号——杏仁眼 + 眼珠 + 斜杠，
+     去掉角标的深灰圆底，改成能被 tint 着色的描边，供快面板行首与长按菜单使用。
+     与 ic_qp_eye（同款眼睛、无斜杠）配对，表示「取消隐藏」。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 眼形：一整条闭合杏仁轮廓 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M2.6,12C5.1,7.6 8.5,5.6 12,5.6C15.5,5.6 18.9,7.6 21.4,12C18.9,16.4 15.5,18.4 12,18.4C8.5,18.4 5.1,16.4 2.6,12Z"
+        android:strokeColor="#000000"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+    <!-- 眼珠 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,9.4a2.6,2.6 0 1,0 0,5.2a2.6,2.6 0 1,0 0,-5.2"
+        android:strokeColor="#000000"
+        android:strokeWidth="1.7" />
+    <!-- 斜杠：全站统一角度（4.6,20）→（19.4,4） -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M4.6,20.0L19.4,4.0"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.9" />
+</vector>

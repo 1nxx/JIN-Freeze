@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 快面板：隐藏标签文字（雪花 + 斜杠）。
+     雪花几何直接取自底部「一键冻结」按钮的 ic_sc_fab_freeze（12 段描边，形状完全一致），
+     只把线宽由 2.17 收细到 1.15 —— 18dp 行首图标若用原线宽会糊成一团灰。
+     颜色统一 #000000，由 ImageView 的 tint 决定。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="26"
+    android:viewportHeight="26">
+
+    <group
+        android:translateX="-202"
+        android:translateY="-27">
+
+        <path
+            android:pathData="M212.833,48.6666 L211.479,45.9583 L208.5,46.5"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+        <path
+            android:pathData="M212.833,31.3333 L211.479,34.0416 L208.5,33.5"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+        <path
+            android:pathData="M217.167,48.6666 L218.521,45.9583 L221.5,46.5"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+        <path
+            android:pathData="M217.167,31.3333 L218.521,34.0416 L221.5,33.5"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+        <path
+            android:pathData="M220.417,49.75 L217.167,43.25 L212.833,43.25"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+        <path
+            android:pathData="M220.417,30.25 L217.167,36.75 L218.792,40"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+        <path
+            android:pathData="M204.167,40 L211.208,40 L212.833,36.75"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+        <path
+            android:pathData="M223.667,37.8333 L222.042,40 L223.667,42.1666"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+        <path
+            android:pathData="M225.833,40 L218.792,40 L217.167,43.25"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+        <path
+            android:pathData="M206.333,37.8333 L207.958,40 L206.333,42.1666"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+        <path
+            android:pathData="M209.583,49.75 L212.833,43.25 L211.208,40"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+        <path
+            android:pathData="M209.583,30.25 L212.833,36.75 L217.167,36.75"
+            android:fillColor="@android:color/transparent"
+            android:strokeColor="#000000"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.15" />
+    </group>
+
+    <!-- 斜杠：全站统一角度 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M3.4,22.6L22.6,3.4"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.5" />
+</vector>

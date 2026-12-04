@@ -260,9 +260,9 @@ public final class AppActionSheet {
         addItem(c, content, sheet, freezeIcon, freezeText, actions::toggleFreeze, fg, iconFg);
         // 隐藏与冻结/解冻相互独立：开了隐藏模式，或当前就是隐藏态时，额外给一行
         if (actions.hideMode() || hidden) {
-            // 与快面板「隐藏应用」同一套机器人图标：隐藏带斜杠、取消隐藏不带斜杠
+            // 与列表角标、快面板「隐藏应用」同一套眼睛符号：隐藏带斜杠、取消隐藏不带斜杠
             addItem(c, content, sheet,
-                    hidden ? R.drawable.ic_qp_robot : R.drawable.ic_qp_robot_off,
+                    hidden ? R.drawable.ic_qp_eye : R.drawable.ic_qp_eye_hidden,
                     hidden ? "取消隐藏" : "隐藏", actions::toggleHide, fg, iconFg);
         }
         if (actions.tagMoveEnabled()) {
@@ -328,51 +328,9 @@ public final class AppActionSheet {
         // show 之后 BottomSheet 还会再套一层，用 onShow 再兜一次底，确保容器不留方角白底
         sheet.setOnShowListener(d -> makeSheetTransparent(sheet));
 
-        // 选项框位置：半屏/全屏分别记忆，空白处按住拖动整块平移
-        final android.content.SharedPreferences sp =
-                c.getSharedPreferences("freeze_list", Context.MODE_PRIVATE);
-        final boolean fullMode = wallpaperMode == WallpaperSource.MODE_FULL;
-        final String dxKey = fullMode ? "sheet_dx_full" : "sheet_dx_panel";
-        final String dyKey = fullMode ? "sheet_dy_full" : "sheet_dy_panel";
-        final float savedDx = sp.getFloat(dxKey, 0f);
-        final float savedDy = sp.getFloat(dyKey, 0f);
-        final View[] dragTarget = new View[]{null};
-        sheet.getBehavior().addBottomSheetCallback(new BottomSheetBehavior.BottomSheetCallback() {
-            @Override
-            public void onStateChanged(View bottomSheet, int newState) {
-                if (newState == BottomSheetBehavior.STATE_EXPANDED) {
-                    dragTarget[0] = bottomSheet;
-                    bottomSheet.setTranslationX(savedDx);
-                    bottomSheet.setTranslationY(savedDy);
-                }
-            }
-
-            @Override
-            public void onSlide(View bottomSheet, float slideOffset) {
-            }
-        });
-        // 标题行、卡片内边距、左右留白都算空白区
-        attachSheetDrag(c, header, dragTarget, sp, dxKey, dyKey);
-        attachSheetDrag(c, content, dragTarget, sp, dxKey, dyKey);
-        attachSheetDrag(c, outer, dragTarget, sp, dxKey, dyKey);
-
+        // 选项框固定位置：标题行与内容区都不接受拖动，按住空白处也不会整块平移
         sheet.show();
         makeSheetTransparent(sheet);
-
-        // show 之后 BottomSheetBehavior 可能已经是 EXPANDED，不会再回调一次，
-        // 这里主动拿到底板并落位，否则拖动时 target 一直为空、怎么拖都没反应
-        final View sheetBody = sheet.findViewById(
-                com.google.android.material.R.id.design_bottom_sheet);
-        if (sheetBody != null) {
-            dragTarget[0] = sheetBody;
-            sheetBody.setTranslationX(savedDx);
-            sheetBody.setTranslationY(savedDy);
-            // 入场动画结束时会重置 translationY，动画后再落一次记忆位置
-            sheetBody.postDelayed(() -> {
-                sheetBody.setTranslationX(sp.getFloat(dxKey, 0f));
-                sheetBody.setTranslationY(sp.getFloat(dyKey, 0f));
-            }, 350);
-        }
     }
 
     /** 纯文字菜单项：iconRes 为 0 时不显示图标；trail 非空时在右侧显示状态（如「已开启」）。 */
@@ -402,7 +360,7 @@ public final class AppActionSheet {
     }
 
     /**
-     * 纯文字选项单：宽度、圆角、壁纸与背景透明度、拖动位置全部沿用长按图标那张选项框，
+     * 纯文字选项单：宽度、圆角、壁纸与背景透明度沿用长按图标那张选项框，位置固定不可拖动，
      * 宿主形态（半屏 / 全屏）各自取自己的壁纸与透明度。
      */
     public static void showTextMenu(Context c, String title, int wallpaperMode,
@@ -475,46 +433,8 @@ public final class AppActionSheet {
         sheet.getBehavior().setState(BottomSheetBehavior.STATE_EXPANDED);
         sheet.setOnShowListener(d -> makeSheetTransparent(sheet));
 
-        final android.content.SharedPreferences sp =
-                c.getSharedPreferences("freeze_list", Context.MODE_PRIVATE);
-        final boolean fullMode = wallpaperMode == WallpaperSource.MODE_FULL;
-        final String dxKey = fullMode ? "sheet_dx_full" : "sheet_dx_panel";
-        final String dyKey = fullMode ? "sheet_dy_full" : "sheet_dy_panel";
-        final float savedDx = sp.getFloat(dxKey, 0f);
-        final float savedDy = sp.getFloat(dyKey, 0f);
-        final View[] dragTarget = new View[]{null};
-        sheet.getBehavior().addBottomSheetCallback(new BottomSheetBehavior.BottomSheetCallback() {
-            @Override
-            public void onStateChanged(View bottomSheet, int newState) {
-                if (newState == BottomSheetBehavior.STATE_EXPANDED) {
-                    dragTarget[0] = bottomSheet;
-                    bottomSheet.setTranslationX(savedDx);
-                    bottomSheet.setTranslationY(savedDy);
-                }
-            }
-
-            @Override
-            public void onSlide(View bottomSheet, float slideOffset) {
-            }
-        });
-        attachSheetDrag(c, header, dragTarget, sp, dxKey, dyKey);
-        attachSheetDrag(c, content, dragTarget, sp, dxKey, dyKey);
-        attachSheetDrag(c, outer, dragTarget, sp, dxKey, dyKey);
-
         sheet.show();
         makeSheetTransparent(sheet);
-
-        final View sheetBody = sheet.findViewById(
-                com.google.android.material.R.id.design_bottom_sheet);
-        if (sheetBody != null) {
-            dragTarget[0] = sheetBody;
-            sheetBody.setTranslationX(savedDx);
-            sheetBody.setTranslationY(savedDy);
-            sheetBody.postDelayed(() -> {
-                sheetBody.setTranslationX(sp.getFloat(dxKey, 0f));
-                sheetBody.setTranslationY(sp.getFloat(dyKey, 0f));
-            }, 350);
-        }
     }
 
     private static void addTextItem(Context c, LinearLayout parent, final BottomSheetDialog sheet,
@@ -559,70 +479,6 @@ public final class AppActionSheet {
             action.run();
         });
         parent.addView(row, rowLp(c));
-    }
-
-    /** 空白区域拖动：整块平移选项框，按下即震动（先震动、后允许移动），松手记住当前位置。 */
-    private static void attachSheetDrag(Context c, View v, final View[] target,
-                                        final android.content.SharedPreferences sp,
-                                        final String dxKey, final String dyKey) {
-        final int slop = android.view.ViewConfiguration.get(c).getScaledTouchSlop();
-        final float[] down = new float[2];
-        final float[] start = new float[2];
-        final boolean[] moved = new boolean[]{false};
-        v.setOnTouchListener((view, ev) -> {
-            switch (ev.getActionMasked()) {
-                case android.view.MotionEvent.ACTION_DOWN:
-                    if (target[0] == null) {
-                        return false;
-                    }
-                    down[0] = ev.getRawX();
-                    down[1] = ev.getRawY();
-                    start[0] = target[0].getTranslationX();
-                    start[1] = target[0].getTranslationY();
-                    moved[0] = false;
-                    // 先把震动打出去，之后才允许跟着手指移动
-                    view.performHapticFeedback(
-                            android.view.HapticFeedbackConstants.LONG_PRESS,
-                            android.view.HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
-                    android.view.ViewParent p = view.getParent();
-                    if (p != null) {
-                        p.requestDisallowInterceptTouchEvent(true);
-                    }
-                    return true;
-                case android.view.MotionEvent.ACTION_MOVE: {
-                    float dx = ev.getRawX() - down[0];
-                    float dy = ev.getRawY() - down[1];
-                    if (!moved[0]) {
-                        if (Math.hypot(dx, dy) < slop) {
-                            return true;
-                        }
-                        moved[0] = true;
-                    }
-                    int sw = c.getResources().getDisplayMetrics().widthPixels;
-                    int sh = c.getResources().getDisplayMetrics().heightPixels;
-                    View t = target[0];
-                    if (t != null) {
-                        // 限制在屏幕内，避免拖出屏外找不回来
-                        t.setTranslationX(Math.max(-sw * 0.3f, Math.min(sw * 0.3f, start[0] + dx)));
-                        t.setTranslationY(Math.max(-sh * 0.45f, Math.min(sh * 0.1f, start[1] + dy)));
-                    }
-                    return true;
-                }
-                case android.view.MotionEvent.ACTION_UP:
-                case android.view.MotionEvent.ACTION_CANCEL:
-                    if (moved[0] && target[0] != null) {
-                        sp.edit().putFloat(dxKey, target[0].getTranslationX())
-                                .putFloat(dyKey, target[0].getTranslationY()).apply();
-                    }
-                    android.view.ViewParent up = view.getParent();
-                    if (up != null) {
-                        up.requestDisallowInterceptTouchEvent(false);
-                    }
-                    return true;
-                default:
-                    return false;
-            }
-        });
     }
 
     /** 把 BottomSheet 的窗口、decor、底板全部清成透明，圆角只由内部卡片负责。 */
