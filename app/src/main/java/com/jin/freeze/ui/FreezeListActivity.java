@@ -8596,6 +8596,9 @@ public class FreezeListActivity extends BaseActivity {
         if (gridAdapter == null) {
             return;
         }
+        // 白名单刚增删时快照必须同步刷新，否则 rebind 仍按旧快照判断，标识不会出现
+        whitelistSnap = whitelistSet();
+        whitelistOnSnap = com.jin.freeze.core.Whitelist.enabled(this);
         updateCount(gridAdapter.shown());
         gridAdapter.refreshBound();
         reapplyFullscreenSurfaces();
