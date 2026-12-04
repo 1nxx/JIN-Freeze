@@ -216,6 +216,11 @@ public class FreezeListActivity extends BaseActivity {
     private static final String KEY_HINT_SUFFIX_HIDDEN = "hint_suffix_hidden_";
     /** 关于凚里的「开源项目」入口地址。 */
     private static final String OPEN_SOURCE_URL = "https://github.com/by32mu/JIN-Freeze";
+    /** 检查更新的 GitHub 发布页：下载失败 / 想手动下载时的兜底出口。 */
+    private static final String RELEASE_PAGE_URL =
+            "https://github.com/by32mu/JIN-Freeze/releases/latest";
+    /** 酷安开发者主页：GitHub 连不上时的备用下载入口。 */
+    private static final String COOLAPK_USER_URL = "https://www.coolapk.com/u/360588";
     /** 标签勾选界面操作哪一份勾选：划卡 / 锁屏 / 后台延时。 */
     private static final int TAG_MODE_SWIPE = 0;
     private static final int TAG_MODE_LOCK = 1;
@@ -13567,12 +13572,7 @@ public class FreezeListActivity extends BaseActivity {
             refreshTipsHeader.run();
         });
 
-        // 半屏没有「展开最大范围」这一步，不显示这条提示
-        View gestureHint = null;
-        if (!panelMode) {
-            gestureHint = hintRow("长按设置文字移动面板", KEY_LAYOUT_HINT_HIDDEN,
-                    hintRows, refreshTipsHeader);
-        }
+        // 设置页不可拖动，不再提示「长按设置文字移动面板」
         // 下面四条常用操作提示：长按◎展开全部、长按底栏折叠全部、长按底部冻结触发一键解冻、
         // 长按当前授权自选授权方式
         View gestureHintExpand = hintRow("长按◎，展开设置页与所有栏目",
@@ -15587,10 +15587,6 @@ public class FreezeListActivity extends BaseActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(tipsHeader, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        if (gestureHint != null) {
-            root.addView(gestureHint, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
         root.addView(gestureHintExpand, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(gestureHintCollapse, new LinearLayout.LayoutParams(
@@ -15796,6 +15792,12 @@ public class FreezeListActivity extends BaseActivity {
                         : openDialogTopY(shadowPad));
             }
             animateDialogFrame(dialog, desired, targetY, shadowPad);
+            if (show) {
+                // 动画（200ms）结束后按真实窗口几何复核一次底边：展开态一律不得压住底栏
+                final int barTop = bottomBarTopPx();
+                dialog.getWindow().getDecorView().postDelayed(
+                        () -> enforceDialogBottomLimit(dialog, barTop, shadowPad), 240);
+            }
         });
         // 长按底部展开键：把手上的分组一键全收起（短按仍是展开/收起面板）
         toggleRow.setOnLongClickListener(v -> {
@@ -21220,6 +21222,7 @@ public class FreezeListActivity extends BaseActivity {
             String tag = null;
             String remoteSha = null;
             String body = null;
+            String apkUrl = null;
             try {
                 java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
                         "https://api.github.com/repos/by32mu/JIN-Freeze/releases/latest")
@@ -21254,6 +21257,8 @@ public class FreezeListActivity extends BaseActivity {
                                 if (dg.startsWith("sha256:")) {
                                     remoteSha = dg.substring(7);
                                 }
+                                // 直链：下载更新包用，仍在同一次响应里
+                                apkUrl = a.optString("browser_download_url", null);
                                 break;
                             }
                         }
@@ -21269,12 +21274,13 @@ public class FreezeListActivity extends BaseActivity {
                 localSha = sha256OfFile(getPackageCodePath());
             } catch (Exception ignored) {
             }
-            final String t = tag, rs = remoteSha, ls = localSha, bd = body;
-            runOnUiThread(() -> onUpdateChecked(t, rs, ls, bd));
+            final String t = tag, rs = remoteSha, ls = localSha, bd = body, au = apkUrl;
+            runOnUiThread(() -> onUpdateChecked(t, rs, ls, bd, au));
         }, "jin-check-update").start();
     }
 
-    private void onUpdateChecked(String tag, String remoteSha, String localSha, String body) {
+    private void onUpdateChecked(String tag, String remoteSha, String localSha, String body,
+                                 String apkUrl) {
         String cur = appVersionName();
         if (tag == null || tag.isEmpty()) {
             toast("检查失败，请检查网络后重试");
@@ -21329,11 +21335,249 @@ public class FreezeListActivity extends BaseActivity {
             // 与「备份」同款卡片：宽度/圆角一致，高度自适应，跟随皮肤渲染背景
             // 上间距 0：让日志紧贴「更新日志：」这一行
             compactCard(title, descView, logView, null, null, 0,
-                    new String[]{"取消", "去下载"},
-                    new Runnable[]{null, () -> openExternal(
-                            "https://github.com/by32mu/JIN-Freeze/releases/latest")});
+                    new String[]{"取消", "更新"},
+                    new Runnable[]{null, () -> downloadAndInstallUpdate(apkUrl, remoteSha, latest)});
         } else {
             toast("已是最新版本（" + cur + "）");
+        }
+    }
+
+    /** 检查更新的应用内下载：同一时间只允许一次，取消时线程自会退出。 */
+    private Thread updateDownloadThread;
+    private volatile boolean updateDownloadCancelled;
+
+    /**
+     * 应用内下载更新包：下到 cache/update，按 Release 的 digest 校验 SHA-256，
+     * 通过后把 content:// 交给系统安装器。不跳浏览器，也不需要存储权限。
+     */
+    private void downloadAndInstallUpdate(String url, String expectSha, String version) {
+        if (url == null || url.isEmpty()) {
+            // 资产里没有直链：给出口让用户去发布页自己下
+            showUpdateDownloadFailed(url, expectSha, version);
+            return;
+        }
+        if (updateDownloadThread != null && updateDownloadThread.isAlive()) {
+            toast("正在下载，请稍候");
+            return;
+        }
+        final File dir = new File(getCacheDir(), "update");
+        if (!dir.exists() && !dir.mkdirs()) {
+            toast("无法创建下载目录");
+            return;
+        }
+        final File out = new File(dir, "Jin-" + version + ".apk");
+        if (out.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            out.delete();
+        }
+        // 进度卡片：与检查更新同款 compactCard
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final android.widget.ProgressBar bar = new android.widget.ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setProgress(0);
+        box.addView(bar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 4)));
+        final TextView pct = Ui.text(this, "0%", 11, Ui.TEXT_SECONDARY, false);
+        pct.setPadding(0, Ui.dp(this, 8), 0, 0);
+        box.addView(pct);
+        updateDownloadCancelled = false;
+        // 左下角留「去 GitHub 更新」：网络卡住时直接跳发布页自己下，同时放弃本次下载
+        final AlertDialog dlg = compactCardLefts("正在下载 " + version,
+                "下载完成后会打开系统安装界面，安装包约 2 MB\n"
+                        + "如果下载进度条不动，请去酷安@大火动态下载最新版，"
+                        + "或者使用科学工具后再进行更新。", box,
+                new String[]{"去 GitHub 更新", "去酷安更新"},
+                new Runnable[]{
+                        () -> {
+                            updateDownloadCancelled = true;
+                            openExternal(RELEASE_PAGE_URL);
+                        },
+                        () -> {
+                            updateDownloadCancelled = true;
+                            openExternal(COOLAPK_USER_URL);
+                        }},
+                10,
+                new String[]{"取消"}, new Runnable[]{() -> updateDownloadCancelled = true});
+
+        updateDownloadThread = new Thread(() -> {
+            java.net.HttpURLConnection c = null;
+            java.io.InputStream in = null;
+            java.io.OutputStream os = null;
+            try {
+                java.net.URL u = new java.net.URL(url);
+                // Release 资产会 302 到 objects.githubusercontent.com，手动跟几跳
+                for (int hop = 0; hop < 5; hop++) {
+                    c = (java.net.HttpURLConnection) u.openConnection();
+                    c.setInstanceFollowRedirects(false);
+                    c.setConnectTimeout(8000);
+                    // 读超时给足：2 MB 在慢网下也别中途断
+                    c.setReadTimeout(20000);
+                    c.setRequestProperty("User-Agent", "JinFreeze");
+                    c.setRequestProperty("Accept", "application/octet-stream");
+                    int code = c.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303
+                            || code == 307 || code == 308) {
+                        String loc = c.getHeaderField("Location");
+                        if (loc == null) {
+                            throw new java.io.IOException("重定向地址为空");
+                        }
+                        c.disconnect();
+                        c = null;
+                        u = new java.net.URL(u, loc);
+                        continue;
+                    }
+                    if (code != 200) {
+                        throw new java.io.IOException("HTTP " + code);
+                    }
+                    break;
+                }
+                if (c == null) {
+                    throw new java.io.IOException("重定向次数过多");
+                }
+                final int total = c.getContentLength();
+                in = c.getInputStream();
+                os = new java.io.FileOutputStream(out);
+                byte[] buf = new byte[65536];
+                long got = 0;
+                int n;
+                long lastPush = 0;
+                while ((n = in.read(buf)) > 0) {
+                    if (updateDownloadCancelled) {
+                        throw new InterruptedException();
+                    }
+                    os.write(buf, 0, n);
+                    got += n;
+                    long now = android.os.SystemClock.uptimeMillis();
+                    if (now - lastPush >= 120) {
+                        lastPush = now;
+                        final long g = got;
+                        final int p = total > 0 ? (int) (g * 1000 / total) : -1;
+                        runOnUiThread(() -> {
+                            if (p >= 0) {
+                                bar.setProgress(p);
+                                pct.setText((p / 10) + "%");
+                            } else {
+                                pct.setText((g / 1024) + " KB");
+                            }
+                        });
+                    }
+                }
+                os.flush();
+                os.close();
+                os = null;
+                in.close();
+                in = null;
+                c.disconnect();
+                c = null;
+                if (updateDownloadCancelled) {
+                    // 用户已改走去 GitHub 手动下载，不再弹系统安装界面
+                    //noinspection ResultOfMethodCallIgnored
+                    out.delete();
+                    runOnUiThread(dlg::dismiss);
+                    return;
+                }
+                String sha = sha256OfFile(out.getAbsolutePath());
+                if (expectSha != null && !expectSha.isEmpty()
+                        && !sha.equalsIgnoreCase(expectSha)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    out.delete();
+                    runOnUiThread(() -> {
+                        dlg.dismiss();
+                        showUpdateDownloadFailed(url, expectSha, version);
+                    });
+                    return;
+                }
+                runOnUiThread(() -> {
+                    dlg.dismiss();
+                    installUpdateApk(out);
+                });
+            } catch (Exception e) {
+                if (os != null) {
+                    try {
+                        os.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (in != null) {
+                    try {
+                        in.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (c != null) {
+                    c.disconnect();
+                }
+                //noinspection ResultOfMethodCallIgnored
+                out.delete();
+                if (updateDownloadCancelled || e instanceof InterruptedException) {
+                    runOnUiThread(dlg::dismiss);
+                    return;
+                }
+                runOnUiThread(() -> {
+                    dlg.dismiss();
+                    showUpdateDownloadFailed(url, expectSha, version);
+                });
+            }
+        }, "jin-update-download");
+        updateDownloadThread.start();
+    }
+
+    /** 下载失败：不显示技术错误，只给用户可操作的出口；按钮排布与下载中卡片一致。 */
+    private void showUpdateDownloadFailed(String url, String expectSha, String version) {
+        compactCardLefts("下载失败",
+                "下载失败，请去酷安@大火动态下载最新版，或者使用科学工具后再进行更新。",
+                null,
+                new String[]{"去 GitHub 更新", "去酷安更新"},
+                new Runnable[]{
+                        () -> openExternal(RELEASE_PAGE_URL),
+                        () -> openExternal(COOLAPK_USER_URL)},
+                10,
+                new String[]{"重试", "取消"},
+                new Runnable[]{
+                        () -> retryUpdateDownload(url, expectSha, version),
+                        null});
+    }
+
+    /** 重试：原样再走一遍下载，重新出现「正在下载」进度卡片。 */
+    private void retryUpdateDownload(String url, String expectSha, String version) {
+        if (url == null || url.isEmpty()) {
+            // 连直链都没拿到，只能重新查一次 Release
+            checkUpdate();
+            return;
+        }
+        downloadAndInstallUpdate(url, expectSha, version);
+    }
+
+    /** 拉起系统安装界面；未授予「安装未知应用」时先引导去开。 */
+    private void installUpdateApk(File apk) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
+                    && !getPackageManager().canRequestPackageInstalls()) {
+                compactCard("需要允许安装应用",
+                        "系统会打开「安装未知应用」页面，允许来自凚的安装后返回，再点一次「更新」即可",
+                        null, "取消", null,
+                        new String[]{"去设置"}, new Runnable[]{() -> {
+                            try {
+                                startActivity(new Intent(
+                                        android.provider.Settings
+                                                .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        android.net.Uri.parse("package:" + getPackageName())));
+                            } catch (Exception e) {
+                                toast("打开设置失败，请手动到系统设置里允许安装");
+                            }
+                        }});
+                return;
+            }
+            android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(
+                    this, getPackageName() + ".fileprovider", apk);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(i);
+        } catch (Exception e) {
+            toast("打开安装界面失败：" + e.getMessage());
         }
     }
 
@@ -21678,7 +21922,9 @@ public class FreezeListActivity extends BaseActivity {
         card.addView(subtitle);
 
         addThanksSection(card, "赞赏名单",
-                new String[][]{{"酷安@知岁的里昂", null}});
+                new String[][]{
+                        {"酷安@知岁的里昂", null},
+                        {"酷安@陈焕然", null}});
         addThanksSection(card, "测试专员",
                 new String[][]{{"酷安@知岁的里昂", null}});
 
@@ -23651,10 +23897,7 @@ public class FreezeListActivity extends BaseActivity {
         w.setAttributes(lp);
         layoutOpenY = lpY;
 
-        // 半屏不允许拖动，位置由「贴半屏上沿 + 居中」决定
-        if (!panelMode) {
-            attachDialogDrag(w, title, defaultX, defaultY, width, height, shadowPad);
-        }
+        // 设置页不再支持长按标题拖动，位置固定由「默认位置 + 记忆偏移」决定
         layoutDialog = dialog;
         layoutShadowPad = shadowPad;
     }
@@ -23862,10 +24105,19 @@ public class FreezeListActivity extends BaseActivity {
             }
             return -1;
         }
+        // 全屏「半屏式」：底栏是布局里真实的 54dp 条，列表底边本身就是它的上沿，
+        // 不能再往下扣 54dp，否则展开态会停在底栏上方一整条的高度
+        View fullBar = findViewById(R.id.full_bottom_bar);
+        if (fullBar != null && fullBar.getVisibility() == View.VISIBLE
+                && fullBar.getHeight() > 0) {
+            fullBar.getLocationOnScreen(loc);
+            return loc[1];
+        }
         if (grid != null && grid.getHeight() > 0) {
             grid.getLocationOnScreen(loc);
-            // 底栏是列表底部预留的 54dp 区域（与半屏底栏同高、与布局里的分割线一致），
-            // 不能用列表自身的 4dp 内边距，否则只剩最底下一条几像素能触发长按
+            // 经典风格没有底栏视图：底栏是列表底部预留的 54dp 区域
+            //（与布局里的分割线一致），不能用列表自身的 4dp 内边距，
+            // 否则只剩最底下一条几像素能触发长按
             return loc[1] + grid.getHeight() - Ui.dp(this, 54);
         }
         return -1;
@@ -25645,6 +25897,16 @@ public class FreezeListActivity extends BaseActivity {
     private AlertDialog compactCard(String title, CharSequence desc, View content,
             String leftLabel, Runnable leftAction, int contentTopDp,
             String[] labels, final Runnable[] actions) {
+        return compactCardLefts(title, desc, content,
+                leftLabel == null ? null : new String[]{leftLabel},
+                leftLabel == null ? null : new Runnable[]{leftAction},
+                contentTopDp, labels, actions);
+    }
+
+    /** 左下角可并排放多个附加按钮：如「去 GitHub 更新」「去酷安更新」。 */
+    private AlertDialog compactCardLefts(String title, CharSequence desc, View content,
+            String[] leftLabels, Runnable[] leftActions, int contentTopDp,
+            String[] labels, final Runnable[] actions) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         Ui.applyDialogBg(card);
@@ -25668,21 +25930,33 @@ public class FreezeListActivity extends BaseActivity {
         row.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         card.addView(row, topMargin(8));
         final AlertDialog dialog = new AlertDialog.Builder(this).setView(card).create();
-        if (leftLabel != null) {
-            TextView lb = cardButton(leftLabel);
-            row.addView(lb, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 30)));
+        // 一行最多挤四个按钮（如下载失败卡片），四个就收紧左右留白
+        int btnCount = (leftLabels == null ? 0 : leftLabels.length)
+                + (labels == null ? 0 : labels.length);
+        final int btnPad = btnCount >= 4 ? 6 : 12;
+        if (leftLabels != null && leftLabels.length > 0) {
+            for (int i = 0; i < leftLabels.length; i++) {
+                TextView lb = cardButton(leftLabels[i], btnPad);
+                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 30));
+                if (i > 0) {
+                    llp.leftMargin = Ui.dp(this, 4);
+                }
+                row.addView(lb, llp);
+                final Runnable act = leftActions != null && i < leftActions.length
+                        ? leftActions[i] : null;
+                lb.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    if (act != null) {
+                        act.run();
+                    }
+                });
+            }
             // 中间留一段弹簧，把附加按钮顶在左下角
             row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-            lb.setOnClickListener(v -> {
-                dialog.dismiss();
-                if (leftAction != null) {
-                    leftAction.run();
-                }
-            });
         }
         for (int i = 0; i < labels.length; i++) {
-            TextView b = cardButton(labels[i]);
+            TextView b = cardButton(labels[i], btnPad);
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 30));
             if (i > 0) {
@@ -25712,6 +25986,11 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 卡片底部按钮：30dp 高、无最小宽度、透明底（保留水波纹）。 */
     private TextView cardButton(String label) {
+        return cardButton(label, 12);
+    }
+
+    /** 一行要放四个按钮时把左右留白收到 6dp，否则会挤出卡片。 */
+    private TextView cardButton(String label, int padDp) {
         TextView b = Ui.text(this, label, 12, Ui.BLUE, true);
         b.setGravity(Gravity.CENTER);
         b.setSingleLine(true);
@@ -25723,7 +26002,7 @@ public class FreezeListActivity extends BaseActivity {
         b.setMinimumWidth(0);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
-        b.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), 0);
+        b.setPadding(Ui.dp(this, padDp), 0, Ui.dp(this, padDp), 0);
         return b;
     }
 
