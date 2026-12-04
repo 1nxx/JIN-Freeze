@@ -6309,7 +6309,7 @@ public class FreezeListActivity extends BaseActivity {
                 0, titleEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         sb.setSpan(new android.text.style.ForegroundColorSpan(Ui.wpPrimary(this)),
                 0, titleEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        appendIconLine(sb, R.drawable.ic_qp_eye, "为显示该标签；\n", getColor(R.color.blue));
+        appendIconLine(sb, R.drawable.ic_tag_eye, "为显示该标签；\n", getColor(R.color.blue));
         appendIconLine(sb, R.drawable.ic_qp_eye_off, "为隐藏该标签；\n",
                 getColor(R.color.text_secondary));
         // 第三行也走同一套「· + 图标 + 文字」：实心星与上面两枚眼睛同列，文字列自然对齐
@@ -6333,7 +6333,7 @@ public class FreezeListActivity extends BaseActivity {
             d.setBounds(0, 0, sz, sz);
             d.setTint(tint);
             sb.setSpan(new android.text.style.ImageSpan(d,
-                            android.text.style.ImageSpan.ALIGN_BASELINE),
+                            android.text.style.ImageSpan.ALIGN_CENTER),
                     iconStart, iconStart + 1,
                     android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
