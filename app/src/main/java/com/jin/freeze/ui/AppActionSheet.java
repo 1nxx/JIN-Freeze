@@ -222,9 +222,9 @@ public final class AppActionSheet {
         cardBg.setAlpha(bgAlpha);
         content.setBackground(cardBg);
         // 液态皮肤：选项卡片垫上流动色光再盖玻璃（只盖玻璃 = 透明但没渲染）
-        if (Skin.liquid(c)) {
+        if (Skin.flowing(c)) {
             content.setBackground(Ui.liquidLayerBg(c, Skin.night(c),
-                    Ui.liquidGlassPct(Skin.night(c)), Ui.promptRadius(c)));
+                    Ui.liquidGlassPct(c, Skin.night(c)), Ui.promptRadius(c)));
         }
         final int radius = Ui.promptRadius(c);
         content.setOutlineProvider(new android.view.ViewOutlineProvider() {
@@ -418,9 +418,9 @@ public final class AppActionSheet {
         cardBg.setAlpha(bgAlpha);
         content.setBackground(cardBg);
         // 液态皮肤：选项卡片垫上流动色光再盖玻璃（只盖玻璃 = 透明但没渲染）
-        if (Skin.liquid(c)) {
+        if (Skin.flowing(c)) {
             content.setBackground(Ui.liquidLayerBg(c, Skin.night(c),
-                    Ui.liquidGlassPct(Skin.night(c)), Ui.promptRadius(c)));
+                    Ui.liquidGlassPct(c, Skin.night(c)), Ui.promptRadius(c)));
         }
         final int radius = Ui.promptRadius(c);
         content.setOutlineProvider(new android.view.ViewOutlineProvider() {
@@ -509,7 +509,7 @@ public final class AppActionSheet {
 
     /** 把 BottomSheet 的窗口、decor、底板全部清成透明，圆角只由内部卡片负责。 */
     public static void makeSheetTransparent(BottomSheetDialog sheet) {
-        boolean liquid = Skin.liquid(sheet.getContext());
+        boolean liquid = Skin.flowing(sheet.getContext());
         final android.graphics.drawable.ColorDrawable clear =
                 new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT);
         if (sheet.getWindow() != null) {

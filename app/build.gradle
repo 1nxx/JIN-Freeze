@@ -10,8 +10,8 @@ android {
         applicationId "com.jin.freeze"
         minSdk 24
         targetSdk 34
-        versionCode 231
-        versionName "2.10.41"
+        versionCode 232
+        versionName "2.10.42"
         // 只保留中英：凚自身只有中文，裁掉库里用不到的小语种，减小安装包
         resourceConfigurations += ['zh-rCN', 'zh-rTW', 'zh-rHK', 'en']
     }
@@ -33,6 +33,16 @@ android {
     buildFeatures {
         // Shizuku UserService 需要 AIDL 接口（IJinLite）
         aidl true
+    }
+
+    packaging {
+        resources {
+            // kotlinx-coroutines-core 的 jar 根目录带一个 DebugProbesKt.bin
+            // （把 DebugProbesKt 存成资源，供 JVM 的 -javaagent 探针注入用）。
+            // Android 没有 java.lang.instrument，代码也不调用 DebugProbes，
+            // 它永远不会被读取，精确排除掉即可。勿改成 *.bin 之类通配，会误伤别家资源。
+            excludes += ['DebugProbesKt.bin']
+        }
     }
 }
 

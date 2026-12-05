@@ -186,7 +186,7 @@ public class AppFreezeActivity extends BaseActivity {
         if (pageContent instanceof ViewGroup && ((ViewGroup) pageContent).getChildCount() > 0) {
             pageContent = ((ViewGroup) pageContent).getChildAt(0);
         }
-        if (Skin.liquid(this)) {
+        if (Skin.flowing(this)) {
             // 流光皮肤：铺一层色光在窗口最底层，页面底板让出来，色光才能透出来
             installLiquidPageBg();
             if (pageContent != null) {

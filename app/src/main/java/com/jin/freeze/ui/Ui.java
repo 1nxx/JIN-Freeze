@@ -382,7 +382,7 @@ public final class Ui {
             return;
         }
         // 液态皮肤先铺窗口底色光；非液态保持全透明
-        if (Skin.liquid(root.getContext())) {
+        if (Skin.flowing(root.getContext())) {
             attachLiquidBg(dialog);
             // 系统遮罩压得太黑会把色光吃掉，只留一点点保证文字对比
             w.setDimAmount(0.10f);
@@ -454,7 +454,7 @@ public final class Ui {
      */
     public static android.graphics.drawable.Drawable okBadgeBg(Context c) {
         // 流光下壁纸被忽略，标识底跟主题走
-        android.graphics.Bitmap bmp = Skin.liquid(c) ? null : WallpaperSource.globalBitmap(c);
+        android.graphics.Bitmap bmp = Skin.flowing(c) ? null : WallpaperSource.globalBitmap(c);
         boolean lightDisc;
         if (bmp != null) {
             lightDisc = wallpaperDark(bmp, WallpaperSource.globalBrightness(c));
@@ -471,7 +471,7 @@ public final class Ui {
 
     /** 圆形标识里的图标色：跟 okBadgeBg 反衬，浅圈深标、深圈浅标。 */
     public static int okBadgeIconColor(Context c) {
-        android.graphics.Bitmap bmp = Skin.liquid(c) ? null : WallpaperSource.globalBitmap(c);
+        android.graphics.Bitmap bmp = Skin.flowing(c) ? null : WallpaperSource.globalBitmap(c);
         boolean lightDisc = bmp != null
                 ? wallpaperDark(bmp, WallpaperSource.globalBrightness(c))
                 : !Skin.night(c);
@@ -521,16 +521,30 @@ public final class Ui {
     }
 
     /**
+     * 标记「面板卡片底板」的 tag 键：applyDialogBg 设背景时打上，
+     * 「设置页与快面板透明度」只认这一层（不去猜 decor 里哪个容器是卡片）。
+     */
+    public static final int TAG_PANEL_CARD = 0x0A1B2C60;
+
+    /**
      * 弹窗/面板底板：开了「同步全局」就用壁纸做底，否则默认 bg_dialog。
      * 壁纸底不是圆角 drawable，按 bg_dialog 同款圆角裁切，换底后保持原有圆角。
      */
     public static void applyDialogBg(View v) {
         Context c = v.getContext();
+        v.setTag(TAG_PANEL_CARD, Boolean.TRUE);
         // 液态皮肤优先：面板做成半透明玻璃，让窗口底下的液态层透出来
-        if (Skin.liquid(c)) {
+        if (Skin.flowing(c)) {
             // 玻璃只留薄雾：压太厚（72%/68%）会把卡片里的色光盖成纯白/纯黑，
             // 看起来就是「边缘外渲染了、里面没渲染」
-            applyLiquidPanelBg(v, liquidGlassPct(Skin.night(c)));
+            if (Skin.classic(c)) {
+                // 浅灰白「默认」皮肤：页面底是 #F2F5F9，面板必须亮一档才分得出层次。
+                // 面板与页面同色时，「设置页与快面板透明度」拉低后透出来的还是同一块浅灰，
+                // 中间看着完全没变（只有边缘阴影在动），所以这里用纯白卡片。
+                applyFlatPanelBg(v, ClassicBg.panelFill(Skin.night(c)));
+            } else {
+                applyLiquidPanelBg(v, liquidGlassPct(c, Skin.night(c)));
+            }
             hostTint(v);
             return;
         }
@@ -549,6 +563,25 @@ public final class Ui {
             v.setBackgroundResource(R.drawable.bg_dialog);
         }
         hostTint(v);
+    }
+
+    /** 纯色面板（浅灰白皮肤）：一块整色圆角卡片，圆角与 bg_dialog 一致。 */
+    private static void applyFlatPanelBg(View v, int color) {
+        Context c = v.getContext();
+        float radius = promptRadius(c);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setCornerRadius(radius);
+        g.setColor(color);
+        v.setBackground(g);
+        final float r = radius;
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+            }
+        });
+        v.setClipToOutline(true);
     }
 
     /** 液态皮肤的玻璃面板：液态色光垫底 + 半透明玻璃盖面，圆角与 bg_dialog 一致。 */
@@ -575,6 +608,17 @@ public final class Ui {
      */
     public static int liquidGlassPct(boolean night) {
         return night ? 22 : 12;
+    }
+
+    /**
+     * 带皮肤判断的玻璃档位：经典是纯色底板，不能再叠白雾（会把 #F1F4F9 提亮 1~2 阶，
+     * 偏离用户给的实物色），玻璃层直接透明，卡片底色就是 ClassicBg 的纯色。
+     */
+    public static int liquidGlassPct(Context c, boolean night) {
+        if (Skin.classic(c)) {
+            return 0;
+        }
+        return liquidGlassPct(night);
     }
 
     /**
@@ -670,7 +714,7 @@ public final class Ui {
         Context c = root.getContext();
         // 流光皮肤下自定义壁纸被忽略：底是色光玻璃，若还按看不见的壁纸反色，
         // 浅色流光会被反成白字（深色流光反而看着正常）
-        android.graphics.Bitmap bmp = Skin.liquid(c) ? null : WallpaperSource.globalBitmap(c);
+        android.graphics.Bitmap bmp = Skin.flowing(c) ? null : WallpaperSource.globalBitmap(c);
         tintForWallpaper(root, c, bmp, WallpaperSource.globalBrightness(c));
     }
 
@@ -790,14 +834,14 @@ public final class Ui {
      * 开了同步全局就按壁纸明暗自动取白/黑，否则用主题主色；构建富文本时直接用它。
      */
     public static int wpPrimary(Context c) {
-        android.graphics.Bitmap bmp = Skin.liquid(c) ? null : WallpaperSource.globalBitmap(c);
+        android.graphics.Bitmap bmp = Skin.flowing(c) ? null : WallpaperSource.globalBitmap(c);
         return bmp == null ? color(c, R.color.text_primary)
                 : wallpaperFg(bmp, WallpaperSource.globalBrightness(c));
     }
 
     /** 富文本在壁纸底上的次要色：与主色同一套明暗判断。 */
     public static int wpSecondary(Context c) {
-        android.graphics.Bitmap bmp = Skin.liquid(c) ? null : WallpaperSource.globalBitmap(c);
+        android.graphics.Bitmap bmp = Skin.flowing(c) ? null : WallpaperSource.globalBitmap(c);
         return bmp == null ? color(c, R.color.text_secondary)
                 : wallpaperFgSecondary(bmp, WallpaperSource.globalBrightness(c));
     }
@@ -953,7 +997,7 @@ public final class Ui {
             return;
         }
         // 液态先铺色光窗口底；非液态才清成全透明（避免把已铺的色光盖掉）
-        if (Skin.liquid(dialog.getContext())) {
+        if (Skin.flowing(dialog.getContext())) {
             attachLiquidBg(dialog);
             w.setDimAmount(0.10f);
         } else {

@@ -53,6 +53,7 @@ public class LiquidBgView extends View {
      * 构造与换主题/换形态共用。
      */
     private void rebuildBlobs() {
+        boolean classic = Skin.classic(getContext());
         LiquidShape.Spec[] specs = LiquidShape.specs(Skin.shape(getContext()));
         int theme = Skin.theme(getContext());
         int alpha = LiquidShape.baseAlpha(Skin.shape(getContext()), night);
@@ -70,8 +71,11 @@ public class LiquidBgView extends View {
             b.phase = s.phase;
             b.falloff = s.falloff;
             b.alphaScale = s.alphaScale;
-            b.color = withAlpha(LiquidThemes.blobColor(theme, night, i % 4),
-                    Math.round(alpha * s.alphaScale));
+            int color = classic ? ClassicBg.blobColor(night, i % 4)
+                    : LiquidThemes.blobColor(theme, night, i % 4);
+            // 经典是静态雾面：色光对比度再压低一档，避免看成四团彩色光斑
+            int a = Math.round((classic ? alpha * 0.55f : alpha) * s.alphaScale);
+            b.color = withAlpha(color, a);
             blobs[i] = b;
         }
     }
@@ -85,9 +89,10 @@ public class LiquidBgView extends View {
         if (width <= 0 || blobs == null) {
             return;
         }
+        boolean classic = Skin.classic(getContext());
         int theme = Skin.theme(getContext());
-        int top = LiquidThemes.bgTop(theme, night);
-        int bottom = LiquidThemes.bgBottom(theme, night);
+        int top = classic ? ClassicBg.bgTop(night) : LiquidThemes.bgTop(theme, night);
+        int bottom = classic ? ClassicBg.bgBottom(night) : LiquidThemes.bgBottom(theme, night);
         bgPaint.setShader(new LinearGradient(0, 0, w(0.42f), height,
                 top, bottom, Shader.TileMode.CLAMP));
         for (Blob b : blobs) {
@@ -122,8 +127,10 @@ public class LiquidBgView extends View {
         if (width == 0 || height == 0 || blobs == null) {
             return;
         }
+        boolean classic = Skin.classic(getContext());
         canvas.drawRect(0, 0, width, height, bgPaint);
-        float seconds = (SystemClock.uptimeMillis() - startTime) / 1000f;
+        // 经典皮肤完全静止：时间轴锁死为 0，色团停在静息位置，只画这一帧
+        float seconds = classic ? 0f : (SystemClock.uptimeMillis() - startTime) / 1000f;
         for (Blob b : blobs) {
             float x = width * (b.baseX
                     + b.travelX * (float) Math.sin(seconds * b.speedX * 1000f + b.phase));
@@ -139,8 +146,8 @@ public class LiquidBgView extends View {
             canvas.restore();
         }
         // 10fps 慢速漂移：肉眼几乎看不出跳帧，绘制开销远低于 60fps；
-        // 省电模式只画当前一帧，不再调度下一次重绘
-        if (attached && !Skin.liquidLowPower(getContext())) {
+        // 省电模式与经典皮肤都只画当前一帧，不再调度下一次重绘
+        if (!classic && attached && !Skin.liquidLowPower(getContext())) {
             postInvalidateDelayed(FRAME_DELAY_MS);
         }
     }

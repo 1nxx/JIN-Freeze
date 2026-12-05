@@ -45,6 +45,8 @@ public class LiquidBgDrawable extends Drawable {
 
     private int width, height;
     private boolean running;
+    /** 整层不透明度（0–255）：「设置页与快面板透明度」派发下来的那一档。 */
+    private int drawAlpha = 255;
     /** 与 LiquidBgView 同一档：10fps 慢速漂移。 */
     private static final long FRAME_DELAY_MS = 100;
     // 玻璃底板本身不再各自定时重绘：页面里往往有十几块，
@@ -64,6 +66,7 @@ public class LiquidBgDrawable extends Drawable {
      * 构造与换主题/换形态共用。
      */
     private void rebuildBlobs() {
+        boolean classic = Skin.classic(appContext);
         LiquidShape.Spec[] specs = LiquidShape.specs(Skin.shape(appContext));
         int theme = Skin.theme(appContext);
         int alpha = LiquidShape.baseAlpha(Skin.shape(appContext), night);
@@ -81,8 +84,10 @@ public class LiquidBgDrawable extends Drawable {
             b.phase = s.phase;
             b.falloff = s.falloff;
             b.alphaScale = s.alphaScale;
-            b.color = withAlpha(LiquidThemes.blobColor(theme, night, i % 4),
-                    Math.round(alpha * s.alphaScale));
+            int color = classic ? ClassicBg.blobColor(night, i % 4)
+                    : LiquidThemes.blobColor(theme, night, i % 4);
+            int a = Math.round((classic ? alpha * 0.55f : alpha) * s.alphaScale);
+            b.color = withAlpha(color, a);
             blobs[i] = b;
         }
     }
@@ -96,9 +101,10 @@ public class LiquidBgDrawable extends Drawable {
         if (width <= 0 || blobs == null) {
             return;
         }
+        boolean classic = Skin.classic(appContext);
         int theme = Skin.theme(appContext);
-        int top = LiquidThemes.bgTop(theme, night);
-        int bottom = LiquidThemes.bgBottom(theme, night);
+        int top = classic ? ClassicBg.bgTop(night) : LiquidThemes.bgTop(theme, night);
+        int bottom = classic ? ClassicBg.bgBottom(night) : LiquidThemes.bgBottom(theme, night);
         bgPaint.setShader(new LinearGradient(0, 0, width * 0.42f, height,
                 top, bottom, Shader.TileMode.CLAMP));
         for (Blob b : blobs) {
@@ -164,8 +170,12 @@ public class LiquidBgDrawable extends Drawable {
         if (width <= 0 || height <= 0 || blobs == null) {
             return;
         }
+        bgPaint.setAlpha(drawAlpha);
+        blobPaint.setAlpha(drawAlpha);
         canvas.drawRect(0, 0, width, height, bgPaint);
-        float seconds = (SystemClock.uptimeMillis() - startTime) / 1000f;
+        // 经典皮肤时间轴锁死为 0（静息位置），其余皮肤按启动时刻漂移
+        float seconds = Skin.classic(appContext) ? 0f
+                : (SystemClock.uptimeMillis() - startTime) / 1000f;
         for (Blob b : blobs) {
             float x = width * (b.baseX
                     + b.travelX * (float) Math.sin(seconds * b.speedX * 1000f + b.phase));
@@ -184,6 +194,19 @@ public class LiquidBgDrawable extends Drawable {
 
     @Override
     public void setAlpha(int alpha) {
+        // 铺底 drawable 是自绘的（底色 + 色团），必须自己吃 alpha：
+        // 「设置页与快面板透明度」就是靠 LayerDrawable 把 alpha 派发到这一层来生效的
+        int a = Math.max(0, Math.min(255, alpha));
+        if (drawAlpha == a) {
+            return;
+        }
+        drawAlpha = a;
+        invalidateSelf();
+    }
+
+    @Override
+    public int getAlpha() {
+        return drawAlpha;
     }
 
     @Override
