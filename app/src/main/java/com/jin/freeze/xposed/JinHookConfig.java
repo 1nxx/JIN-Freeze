@@ -67,6 +67,12 @@ public final class JinHookConfig {
         final Set<String> tombSystem;
         /** 即停Lite：进程级冻结方式（v1/v2/kill/api），空 = 未开启。 */
         final String tombMode;
+        /** 冻结保护：充电中所有冻结都不执行。 */
+        final boolean protectCharging;
+        /** 冻结保护：有通知的应用跳过本次冻结。 */
+        final boolean protectNotify;
+        /** 在桌面显示：false = 冻结中的列表应用从桌面查询里滤掉（默认，与冻结管家口径一致）。 */
+        final boolean launcherShow;
 
         Snapshot(boolean enabled, boolean lockEnabled, int lockDelaySeconds,
                  Set<String> packages, Map<String, Set<String>> tags,
@@ -75,7 +81,8 @@ public final class JinHookConfig {
                  Set<String> hiddenIntent, java.util.Map<String, String> freezeStyle,
                  boolean bgEnabled, int bgDelaySeconds,
                  Set<String> bgSelected, Set<String> tombSelected, Set<String> tombExempt,
-                 Set<String> tombSystem, String tombMode) {
+                 Set<String> tombSystem, String tombMode,
+                 boolean protectCharging, boolean protectNotify, boolean launcherShow) {
             this.enabled = enabled;
             this.lockEnabled = lockEnabled;
             this.lockDelaySeconds = lockDelaySeconds;
@@ -96,6 +103,9 @@ public final class JinHookConfig {
             this.tombExempt = tombExempt;
             this.tombSystem = tombSystem;
             this.tombMode = tombMode;
+            this.protectCharging = protectCharging;
+            this.protectNotify = protectNotify;
+            this.launcherShow = launcherShow;
         }
     }
 
@@ -235,6 +245,29 @@ public final class JinHookConfig {
 
     public static boolean tombEnabled() {
         return !tombMode().isEmpty();
+    }
+
+    /** 冻结保护：充电中所有冻结都不执行。 */
+    public static boolean protectCharging() {
+        Snapshot snap = snapshot();
+        return snap != null && snap.protectCharging;
+    }
+
+    /** 冻结保护：有通知的应用跳过本次冻结。 */
+    public static boolean protectNotify() {
+        Snapshot snap = snapshot();
+        return snap != null && snap.protectNotify;
+    }
+
+    /** 在桌面显示：false = 冻结中的列表应用从桌面查询结果里滤掉（App 设置页开关）。 */
+    public static boolean launcherShowEnabled() {
+        Snapshot snap = snapshot();
+        return snap != null && snap.launcherShow;
+    }
+
+    /** 当前配置快照标记（mtime+长度）；null = 还没读到过配置。供探测开关翻转用。 */
+    public static String stamp() {
+        return cachedStamp;
     }
 
     /**
@@ -473,7 +506,10 @@ public final class JinHookConfig {
                 Collections.unmodifiableSet(hiddenIntent),
                 Collections.unmodifiableMap(freezeStyle),
                 bgEnabled, bgDelaySeconds, bgSelected, tombSelected, tombExempt, tombSystem,
-                tombMode);
+                tombMode,
+                root.optBoolean("protect_charging", false),
+                root.optBoolean("protect_notify", false),
+                root.optBoolean("launcher_show", false));
     }
 
     /** 消除启动白底开关：配置里显式打开才生效，默认关、完全走系统默认。 */

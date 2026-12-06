@@ -279,6 +279,8 @@ public final class ShizukuLite {
                         bg.toArray(new String[0]),
                         whitelist.toArray(new String[0]), hidden.toArray(new String[0]),
                         swipeOn, lockOn, bgOn, delay, bgDelay, suspend);
+                s.syncProtect(FreezeProtect.chargingEnabled(app),
+                        FreezeProtect.notifyEnabled(app));
                 lastError = "";
                 stopDaemon();
                 return;
@@ -325,6 +327,8 @@ public final class ShizukuLite {
             root.put("delay", delay);
             root.put("bgDelay", bgDelay);
             root.put("suspend", suspend);
+            root.put("protectCharging", FreezeProtect.chargingEnabled(app));
+            root.put("protectNotify", FreezeProtect.notifyEnabled(app));
             String b64 = android.util.Base64.encodeToString(
                     root.toString().getBytes("UTF-8"), android.util.Base64.NO_WRAP);
             PrivShell.exec("mkdir -p /data/local/tmp/jin_lite && echo " + b64

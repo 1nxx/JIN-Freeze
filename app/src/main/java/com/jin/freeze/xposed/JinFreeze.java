@@ -59,10 +59,16 @@ final class JinFreeze {
         final List<JinHookConfig.Instance> list = new ArrayList<>(instances);
         EXECUTOR.execute(() -> {
             int done = 0;
+            int skipped = 0;
             List<String> failed = new ArrayList<>();
             for (JinHookConfig.Instance instance : list) {
                 if (instance == null || instance.pkg == null || instance.pkg.isEmpty()
                         || SELF_PKG.equals(instance.pkg) || "android".equals(instance.pkg)) {
+                    continue;
+                }
+                // 冻结保护：充电中 / 有通知时跳过本次冻结（不补冻）
+                if (ProtectGate.skipReason(instance.pkg) != null) {
+                    skipped++;
                     continue;
                 }
                 // 状态保持由 freezeOne 统一判断：已隐藏/已冻结的保持原状态
@@ -84,7 +90,8 @@ final class JinFreeze {
                     failed.add(key);
                 }
             }
-            appendOps(reason, list.size(), done, failed);
+            appendOps(reason + (skipped > 0 ? "（保护跳过 " + skipped + "）" : ""),
+                    list.size(), done, failed);
         });
     }
 
@@ -100,6 +107,12 @@ final class JinFreeze {
             return;
         }
         EXECUTOR.execute(() -> {
+            String protect = ProtectGate.skipReason(pkg);
+            if (protect != null) {
+                IN_FLIGHT.remove(key);
+                appendOps(reason + "（保护跳过：" + protect + "）", 1, 0, null);
+                return;
+            }
             boolean ok;
             try {
                 ok = freezeOne(pkg, userId);
@@ -109,6 +122,13 @@ final class JinFreeze {
                 IN_FLIGHT.remove(key);
             }
             appendOps(reason, 1, ok ? 1 : 0, ok ? null : Collections.singletonList(key));
+            if (ok) {
+                // 即时收敛多余桌面入口（换图标变体），不等 30 秒复核
+                try {
+                    LauncherCollapse.collapse(pkg, userId);
+                } catch (Throwable ignored) {
+                }
+            }
         });
     }
 
@@ -128,6 +148,13 @@ final class JinFreeze {
             return;
         }
         EXECUTOR.execute(() -> {
+            // 冻结保护：充电中 / 有通知时跳过本次冻结（不补冻）
+            String protect = ProtectGate.skipReason(pkg);
+            if (protect != null) {
+                IN_FLIGHT.remove(key);
+                appendOps(reason + "（保护跳过：" + protect + "）", 1, 0, null);
+                return;
+            }
             boolean ok;
             try {
                 if (JinHookConfig.hiddenIntent(pkg, userId)) {
@@ -151,6 +178,12 @@ final class JinFreeze {
                 IN_FLIGHT.remove(key);
             }
             appendOps(reason, 1, ok ? 1 : 0, ok ? null : Collections.singletonList(key));
+            if (ok) {
+                try {
+                    LauncherCollapse.collapse(pkg, userId);
+                } catch (Throwable ignored) {
+                }
+            }
         });
     }
 
@@ -343,7 +376,7 @@ final class JinFreeze {
         return sb.toString();
     }
 
-    private static Object packageManager() {
+    static Object packageManager() {
         Object local = ipm;
         if (local != null) {
             return local;
@@ -488,7 +521,8 @@ final class JinFreeze {
     }
 
     /** 解除/设置 suspend 冻结；签名随版本变化，按参数类型填充，失败只记日志。 */
-    private static boolean setSuspended(String pkg, int userId, boolean suspended, String caller) {
+    /** 暴露给 LauncherCollapse：死图标清理翻转复用同一条 suspend 通道。 */
+    static boolean setSuspended(String pkg, int userId, boolean suspended, String caller) {
         return setSuspended(pkg, userId, suspended, caller, true);
     }
 

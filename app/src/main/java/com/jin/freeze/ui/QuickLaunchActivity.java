@@ -269,14 +269,46 @@ public class QuickLaunchActivity extends Activity {
                 result = null;
             }
             final String r = result;
+            final String note = protectNote;
             final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
             if (r == null) {
                 main.post(() -> tip.setText(freeze ? "冻结失败" : "解冻失败"));
+            } else if (!note.isEmpty()) {
+                // 有保护跳过：注明原因；全部被跳过时只显示原因
+                final String base = "0".equals(r) ? "" : (freeze ? "已全部冻结" : "已全部解冻");
+                main.post(() -> tip.setText(base + note));
             }
             long shown = SystemClock.uptimeMillis() - start;
             long wait = Math.max(0, 1200 - shown);
             main.postDelayed(tip::dismiss, wait);
         }, "shortcut-batch").start();
+    }
+
+    /** 最近一次整批冻结的保护跳过摘要（「（充电保护中，禁止压制）」等），空 = 无跳过。 */
+    private volatile String protectNote = "";
+
+    private static void countProtectSkip(int[] c, String reason) {
+        if (com.jin.freeze.core.FreezeProtect.REASON_CHARGING.equals(reason)) {
+            c[0]++;
+        } else if (com.jin.freeze.core.FreezeProtect.REASON_NOTIFY.equals(reason)) {
+            c[1]++;
+        } else {
+            c[2]++;
+        }
+    }
+
+    private static String protectNoteText(int[] c) {
+        StringBuilder sb = new StringBuilder();
+        if (c[0] > 0) {
+            sb.append("（充电保护中，禁止压制）");
+        }
+        if (c[1] > 0) {
+            sb.append("（已跳过有通知的 ").append(c[1]).append(" 个）");
+        }
+        if (c[2] > 0) {
+            sb.append("（已跳过系统保护的 ").append(c[2]).append(" 个）");
+        }
+        return sb.toString();
     }
 
     /**
@@ -355,6 +387,29 @@ public class QuickLaunchActivity extends Activity {
         final boolean dhizuku = DhizukuGate.only(this);
         if (dhizuku) {
             cloneRun.clear();
+        }
+        // 冻结保护：磁贴/快捷方式一键冻结同样生效（充电 / 有通知 / 普通模式系统保护）。
+        // 这里是 Dhizuku 等通道的主要冻结入口，之前漏了保护，充电中照样整批压下去。
+        protectNote = "";
+        if (freeze) {
+            int[] c = {0, 0, 0};
+            for (String p : new ArrayList<>(todo)) {
+                String r = com.jin.freeze.core.FreezeProtect.skipReason(this, p);
+                if (r == null) {
+                    continue;
+                }
+                todo.remove(p);
+                countProtectSkip(c, r);
+            }
+            for (String k : new ArrayList<>(cloneRun)) {
+                String r = com.jin.freeze.core.FreezeProtect.skipReason(this, k);
+                if (r == null) {
+                    continue;
+                }
+                cloneRun.remove(k);
+                countProtectSkip(c, r);
+            }
+            protectNote = protectNoteText(c);
         }
         if (todo.isEmpty() && cloneRun.isEmpty()) {
             // 与 Hail 同语义：没有需要处理的应用 → i=0 → 提示「已冻结：0」

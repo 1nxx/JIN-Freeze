@@ -181,9 +181,14 @@ public final class DhizukuGate {
         if (!AuthMode.AUTO.equals(AuthMode.get(c))) {
             return false;
         }
+        // AUTO 且 Shizuku 也授权时：只要 Shizuku 服务还活着就不判 Dhizuku-only，
+        // 否则 PrivShell 探测瞬时失败（NONE 有缓存 TTL）的瞬间暂停/冻结会被 Dhizuku 劫持
+        // （2026-12-06 用户实测：双授权后 Shizuku 的暂停被 Dhizuku 接管）。
+        // Shizuku 授权了但服务已死（available=false）仍允许 Dhizuku 兜底，维持原回退语义。
         return PrivShell.mode() == PrivShell.Mode.NONE
                 && authorized(c)
-                && ready();
+                && ready()
+                && !(ShizukuGate.authorized() && ShizukuGate.available(c));
     }
 
     /** 向 Dhizuku 发一次授权请求；已授权时直接回调不弹窗。 */

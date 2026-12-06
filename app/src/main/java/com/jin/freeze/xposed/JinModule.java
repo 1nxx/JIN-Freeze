@@ -21,6 +21,11 @@ public final class JinModule extends XposedModule {
             PreStartupHook.install(param.getClassLoader(), kit);
             DoLHook.install(param.getClassLoader(), kit);
             WakeupThawHook.install(param.getClassLoader(), kit);
+            // 在桌面显示：hook 桌面查询，把冻结中的列表应用从结果里滤掉（开关在配置里）
+            LauncherHideHook.install(param.getClassLoader(), kit);
+            // PMS 查询层同口径过滤（冻结管家 QueryPatch 同款手法）：
+            // MIUI 桌面的工作区恢复 / 补图标不走 LauncherAppsService，直接查 PMS
+            QueryShield.install(param.getClassLoader(), kit);
             // 只记日志的冻结探测（不改行为），排查 HyperOS 解冻来源
             FreezeProbe.install(param.getClassLoader(), kit);
         } catch (Throwable t) {

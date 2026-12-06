@@ -10,10 +10,26 @@ android {
         applicationId "com.jin.freeze"
         minSdk 24
         targetSdk 34
-        versionCode 245
-        versionName "2.10.43"
+        versionCode 256
+        versionName "2.10.44"
         // 只保留中英：凚自身只有中文，裁掉库里用不到的小语种，减小安装包
         resourceConfigurations += ['zh-rCN', 'zh-rTW', 'zh-rHK', 'en']
+    }
+
+    // 正式版签名：显式声明，不再借用 signingConfigs.debug 的默认名。
+    // 沿用历史版本一直使用的那把 key（~/.android/debug.keystore，别名 androiddebugkey），
+    // 换 key 会让已装用户无法覆盖升级，所以只改配置口径，不改密钥本身。
+    // 路径可用 -Pjin.keystore=... / -Pjin.storePassword=... / -Pjin.keyAlias=... 覆盖。
+    signingConfigs {
+        release {
+            storeFile file(project.findProperty('jin.keystore')
+                    ?: new File(System.getProperty('user.home'), '.android/debug.keystore'))
+            storePassword project.findProperty('jin.storePassword') ?: 'android'
+            keyAlias project.findProperty('jin.keyAlias') ?: 'androiddebugkey'
+            keyPassword project.findProperty('jin.keyPassword') ?: 'android'
+            enableV1Signing true
+            enableV2Signing true
+        }
     }
 
     buildTypes {
@@ -21,7 +37,9 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.release
+            // 正式版一律不带 debuggable 标记
+            debuggable false
         }
     }
 

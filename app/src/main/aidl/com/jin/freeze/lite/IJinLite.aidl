@@ -15,4 +15,7 @@ interface IJinLite {
 
     /** 服务自检：监听器注册情况、三套名单条数、最近一次事件。 */
     String status() = 2;
+
+    /** 冻结保护：充电中 / 有通知时跳过本次冻结。 */
+    void syncProtect(boolean blockCharging, boolean blockNotify) = 3;
 }

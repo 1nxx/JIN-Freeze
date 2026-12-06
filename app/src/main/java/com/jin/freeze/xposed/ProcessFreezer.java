@@ -288,6 +288,11 @@ final class ProcessFreezer {
                 checkTombSweep();
             } catch (Throwable ignored) {
             }
+            // 桌面入口收敛：名单内已冻结的包停用非默认 LAUNCHER 变体（今日头条 5 图标）
+            try {
+                LauncherCollapse.check();
+            } catch (Throwable ignored) {
+            }
             GUARD.postDelayed(this, CONFIG_CHECK_MS);
         }
     };

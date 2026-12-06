@@ -69,6 +69,11 @@ public class JinLiteService extends IJinLite.Stub {
     private volatile boolean useSuspend;
     /** 用户标记为隐藏的实例键：划卡/锁屏不冻结它们（隐藏与冻结相互独立）。 */
     private volatile Set<String> hiddenPkgs = Collections.emptySet();
+    /** 冻结保护：充电中 / 有通知时跳过本次冻结。 */
+    private volatile boolean protectCharging;
+    private volatile boolean protectNotify;
+    private volatile long notifAt;
+    private volatile Set<String> notifPkgs = Collections.emptySet();
 
     /** 退到后台的实例键 → 待执行的定时冻结（同一实例只排一个）。 */
     private final Map<String, Runnable> pendingBg =
@@ -212,6 +217,69 @@ public class JinLiteService extends IJinLite.Stub {
                 + ";bg=" + bgPkgs.size()
                 + ";delay=" + lockDelaySeconds + ";bgDelay=" + bgDelaySeconds
                 + ";last=" + lastEvent;
+    }
+
+    @Override
+    public void syncProtect(boolean blockCharging, boolean blockNotify) {
+        this.protectCharging = blockCharging;
+        this.protectNotify = blockNotify;
+    }
+
+    /** 当前是否充电：电池服务优先，读不到再退回 sysfs。 */
+    private boolean isChargingNow() {
+        try {
+            if (context != null) {
+                android.os.BatteryManager bm = (android.os.BatteryManager)
+                        context.getSystemService(Context.BATTERY_SERVICE);
+                if (bm != null) {
+                    return bm.isCharging();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            java.io.File status = new java.io.File("/sys/class/power_supply/battery/status");
+            if (status.exists()) {
+                byte[] data = new byte[64];
+                java.io.FileInputStream in = new java.io.FileInputStream(status);
+                int n = in.read(data);
+                in.close();
+                String text = new String(data, 0, Math.max(0, n), "UTF-8").trim();
+                return text.contains("Charging") || text.contains("Full");
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** 该包是否有活跃通知：一次 dumpsys 取全部包名缓存 2 秒，失败按「没有」放行。 */
+    private boolean hasNotificationNow(String pkg) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        Set<String> cache = notifPkgs;
+        if (now - notifAt < 2000L) {
+            return cache.contains(pkg);
+        }
+        Set<String> out = new HashSet<>();
+        try {
+            Process p = new ProcessBuilder("sh", "-c",
+                    "dumpsys notification --noredact 2>/dev/null | grep -o 'pkg=[^ ]*'")
+                    .redirectErrorStream(true).start();
+            java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream(), "UTF-8"));
+            String line;
+            while ((line = r.readLine()) != null) {
+                String t = line.trim();
+                if (t.startsWith("pkg=") && t.length() > 4) {
+                    out.add(t.substring(4));
+                }
+            }
+            r.close();
+            p.waitFor();
+        } catch (Throwable ignored) {
+        }
+        notifPkgs = out;
+        notifAt = now;
+        return out.contains(pkg);
     }
 
     // ---------------- 划卡冻结（照 Thanox） ----------------
@@ -542,9 +610,19 @@ public class JinLiteService extends IJinLite.Stub {
             return;
         }
         io.execute(() -> {
+            // 冻结保护：充电中整批跳过；有通知的逐个跳过（只判断本次，不补冻）
+            final boolean chargingSkip = protectCharging && isChargingNow();
             for (String key : targets) {
                 int userId = userId(key);
                 String pkg = packagePart(key);
+                if (chargingSkip) {
+                    lastEvent = "保护:充电中跳过 " + key;
+                    continue;
+                }
+                if (protectNotify && hasNotificationNow(pkg)) {
+                    lastEvent = "保护:有通知跳过 " + key;
+                    continue;
+                }
                 // 隐藏与冻结相互独立：用户标记隐藏的应用，划卡/锁屏不改它
                 if (hiddenPkgs.contains(key) || hiddenPkgs.contains(pkg)) {
                     continue;

@@ -33,6 +33,7 @@ import com.jin.freeze.R;
 import com.jin.freeze.core.AppIconCache;
 import com.jin.freeze.core.AuthMode;
 import com.jin.freeze.core.DhizukuGate;
+import com.jin.freeze.core.FreezeProtect;
 import com.jin.freeze.core.Pinyin;
 import com.jin.freeze.core.PrivRequest;
 import com.jin.freeze.core.PrivShell;
@@ -1340,6 +1341,12 @@ public class AppFreezeActivity extends BaseActivity {
         }
     }
 
+    /** 名称显示：普通模式下保护名单应用带「（普通模式保护）」后缀；极客模式原样。 */
+    private String protectedLabel(App a) {
+        return FreezeProtect.isProtected(this, instanceKey(a.pkg, a.userId))
+                ? a.label + FreezeProtect.SUFFIX : a.label;
+    }
+
     /** 取某应用的格子视图：同形态下复用已建好的，避免搜索时整页重建。 */
     private View cellViewFor(App a) {
         String key = instanceKey(a.pkg, a.userId);
@@ -1348,8 +1355,8 @@ public class AppFreezeActivity extends BaseActivity {
             Cell cell = cells.get(key);
             if (cell != null) {
                 // 刷新时 App 对象会重建，名称、选中态和点击回调都要按最新对象重绑
-                cell.name.setText(a.label);
-                cell.root.setContentDescription(a.label);
+                cell.name.setText(protectedLabel(a));
+                cell.root.setContentDescription(protectedLabel(a));
                 bindCell(a, cell);
                 bindActions(a, cell, cell.root);
             }
@@ -1407,7 +1414,7 @@ public class AppFreezeActivity extends BaseActivity {
         icon.setClipToOutline(true);
 
         // 图标下方一行应用名：居中、单行、超长省略；雪花与名称同一行居中，短名称时也贴着文字
-        TextView name = Ui.text(this, a.label, 11, Ui.TEXT_PRIMARY, false);
+        TextView name = Ui.text(this, protectedLabel(a), 11, Ui.TEXT_PRIMARY, false);
         name.setGravity(Gravity.CENTER);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1439,7 +1446,7 @@ public class AppFreezeActivity extends BaseActivity {
         cells.put(instanceKey(a.pkg, a.userId), cell);
         bindCell(a, cell);
 
-        box.setContentDescription(a.label);
+        box.setContentDescription(protectedLabel(a));
         bindActions(a, cell, box);
         return wrap;
     }
@@ -1486,7 +1493,7 @@ public class AppFreezeActivity extends BaseActivity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         textsLp.leftMargin = Ui.dp(this, 12);
 
-        TextView name = Ui.text(this, a.label, 14, Ui.TEXT_PRIMARY, false);
+        TextView name = Ui.text(this, protectedLabel(a), 14, Ui.TEXT_PRIMARY, false);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         texts.addView(name, new LinearLayout.LayoutParams(
@@ -1513,7 +1520,7 @@ public class AppFreezeActivity extends BaseActivity {
         cells.put(instanceKey(a.pkg, a.userId), cell);
         bindCell(a, cell);
 
-        row.setContentDescription(a.label);
+        row.setContentDescription(protectedLabel(a));
         bindActions(a, cell, row);
         return row;
     }

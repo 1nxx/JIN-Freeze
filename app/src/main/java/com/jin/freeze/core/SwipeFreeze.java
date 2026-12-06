@@ -53,6 +53,8 @@ public final class SwipeFreeze {
     public static final String KEY_SILENT_OPEN = "silent_open_enabled";
     /** 冻结方式：保留桌面图标（转暂停）。划卡/锁屏也必须跟着用 suspend，否则直接停用会让图标消失。 */
     public static final String KEY_KEEP_ICON = "keep_launcher_icon";
+    /** 在桌面显示：关闭后冻结中的列表应用从桌面查询里滤掉（LSPosed hook 桌面）。 */
+    public static final String KEY_LAUNCHER_SHOW = "launcher_show_enabled";
     /** 即停Lite：进程级冻结方式（v1/v2/kill/api），空 = 未开启；只作用于列表里未冻结的应用。 */
     public static final String KEY_TOMB_MODE = "tomb_mode";
     /** 即停Lite 自己的标签过滤（与划卡/锁屏/后台互不影响）。 */
@@ -196,6 +198,15 @@ public final class SwipeFreeze {
     /** 保留桌面图标（转暂停）：划卡/锁屏冻结也要走 suspend，与列表的冻结方式保持一致。 */
     public static boolean keepLauncherIcon(Context context) {
         return prefs(context).getBoolean(KEY_KEEP_ICON, false);
+    }
+
+    /** 在桌面显示：默认关（冻结中的应用对桌面隐藏，与冻结管家口径一致），打开后桌面显示冻结应用图标。 */
+    public static boolean launcherShowEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_LAUNCHER_SHOW, false);
+    }
+
+    public static void setLauncherShowEnabled(Context context, boolean on) {
+        prefs(context).edit().putBoolean(KEY_LAUNCHER_SHOW, on).apply();
     }
 
     /** 即停Lite：进程级冻结方式，空字符串 = 未开启。 */
@@ -425,6 +436,16 @@ public final class SwipeFreeze {
         if (white != null && !white.isEmpty()) {
             pkgs.removeAll(white);
         }
+        // 普通模式保护：系统关键应用不进 hook 名单，划卡/锁屏/后台定时统统不冻它们；
+        // 极客模式不限制，名单原样下发
+        if (!FreezeProtect.geekMode(context)) {
+            java.util.Iterator<String> pit = pkgs.iterator();
+            while (pit.hasNext()) {
+                if (FreezeProtect.isProtectedKey(pit.next())) {
+                    pit.remove();
+                }
+            }
+        }
 
         JSONObject root = new JSONObject();
         try {
@@ -445,6 +466,11 @@ public final class SwipeFreeze {
             root.put("suspend", keepLauncherIcon(context));
             // 即停Lite：未冻结应用按该方式做进程级冻结（保留进程），空 = 不启用
             root.put("tomb_mode", tombMode(context));
+            // 冻结保护：充电中 / 有通知时不冻结，hook 侧在每次冻结前同步判断
+            root.put("protect_charging", FreezeProtect.chargingEnabled(context));
+            root.put("protect_notify", FreezeProtect.notifyEnabled(context));
+            // 在桌面显示：hook 侧据此把冻结中的列表应用从桌面查询里滤掉
+            root.put("launcher_show", launcherShowEnabled(context));
             // 用户标记隐藏的实例键：划卡/锁屏遇到它们改走「隐藏」，不再做冻结。
             // 白名单里的隐藏项不写：白名单允许隐藏，但不允许冻结/重新隐藏（与列表一致）
             Set<String> hiddenKeys = new TreeSet<>(HideSupport.hiddenIntentKeys(context));

@@ -27,7 +27,6 @@ public final class LiteDaemon {
     private static final String STATUS = DIR + "/status.txt";
 
     private static String lastStamp = "";
-
     private LiteDaemon() {
     }
 
@@ -97,6 +96,8 @@ public final class LiteDaemon {
                     root.optInt("delay", 0),
                     root.optInt("bgDelay", 0),
                     root.optBoolean("suspend", false));
+            core.syncProtect(root.optBoolean("protectCharging", false),
+                    root.optBoolean("protectNotify", false));
         } catch (Throwable t) {
             android.util.Log.w("JinLite", "daemon 读配置失败: " + t);
         }
