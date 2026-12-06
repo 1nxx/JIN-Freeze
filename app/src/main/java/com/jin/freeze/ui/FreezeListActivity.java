@@ -260,12 +260,17 @@ public class FreezeListActivity extends BaseActivity {
     private static final int FAB_SIZE_DEFAULT = 39;
     private static final int FAB_SIZE_MIN = 32;
     private static final int FAB_SIZE_MAX = 64;
-    /** 半屏形态的一键冻结按钮出厂值：直径 39dp、离底 4dp、底板不透明度 60%。 */
+    /** 半屏形态的一键冻结按钮出厂值：直径 39dp、离底 4dp、底板「透明度」0%（100 = 不透明）。 */
     private static final int PANEL_FAB_SIZE_DEFAULT = 39;
     private static final int PANEL_FAB_DY_DEFAULT = 4;
     /** 半屏冻结按钮出厂值从 38/5 调整为 39/4 的一次性迁移标记。 */
     private static final String KEY_PANEL_FAB_SEED_39 = "panel_fab_seed_39";
-    private static final int PANEL_FAB_SURFACE_DEFAULT = 60;
+    /** 底板档位 100 = 不透明，即设置里「透明度 0%」（2.10.43 起出厂口径）。 */
+    private static final int PANEL_FAB_SURFACE_DEFAULT = 100;
+    /** 旧出厂档位 60（「透明度」40%）：迁移时只换掉仍是这个值的设备。 */
+    private static final int FAB_SURFACE_LEGACY_40 = 60;
+    /** 底部冻结按钮「透明度」出厂改为 0% 的一次性迁移标记。 */
+    private static final String KEY_FAB_SURFACE_SEED_SOLID = "fab_surface_seed_solid";
     /** 全屏形态「距底部」出厂值：与半屏一致，首次安装或恢复默认时取 4dp。 */
     private static final int FAB_DY_DEFAULT = 4;
     /** 全屏悬浮冻结按钮出厂值（39dp / 距底 4dp / 透明度 15%）的一次性迁移标记。 */
@@ -431,6 +436,14 @@ public class FreezeListActivity extends BaseActivity {
     private static final String KEY_BLUR = "backdrop_blur";
     /** 半屏面板本体档位：0=完全透明（背后看得清）、50=最模糊、100=实心。 */
     private static final String KEY_SURFACE = "surface";
+    /** 半屏面板的顶部圆角档位：0=直角，100=最圆（28dp）；只作用于半屏。 */
+    private static final String KEY_PANEL_RADIUS = "panel_radius";
+    /** 出厂 0：直角，与全屏顶边一致；想圆就自己往上拖。 */
+    private static final int PANEL_RADIUS_DEFAULT = 0;
+    /** 满档 28dp：再大就接近胶囊，圆角会把顶部把手和标签挤变形。 */
+    private static final float PANEL_RADIUS_MAX_DP = 28f;
+    /** 「出厂值 70 → 0」的一次性迁移标记，清过一次就置位。 */
+    private static final String KEY_PANEL_RADIUS_SEEDED = "panel_radius_seeded";
     /** 底部雪花按钮底板档位：与面板同一套语义，单独记忆。 */
     private static final String KEY_FAB_SURFACE = "fab_surface";
     /** 自定义壁纸下底部冻结按钮的模糊度：0 = 不模糊且完全透明，100 = 最模糊且不透明。 */
@@ -455,8 +468,8 @@ public class FreezeListActivity extends BaseActivity {
     public static final String EXTRA_CHECK_PRIV = "check_priv";
     /** 默认实心：与装机现有观感一致，升级后不突然变样。 */
     private static final int SURFACE_SOLID = 100;
-    /** 全屏悬浮冻结按钮底板默认档位：与半屏一致，「透明度」40%（100 = 实心）。 */
-    private static final int FULL_FAB_SURFACE_DEFAULT = 60;
+    /** 全屏悬浮冻结按钮底板默认档位：与半屏一致，「透明度」0%（100 = 不透明）。 */
+    private static final int FULL_FAB_SURFACE_DEFAULT = 100;
     /** 全屏顶栏（横幅）默认档位：0 = 完全透明，即「横幅透明度」默认 100%。 */
     private static final int HEADER_SURFACE_DEFAULT = 0;
     private static final String TAB_USER = "user";
@@ -709,6 +722,23 @@ public class FreezeListActivity extends BaseActivity {
     private boolean editUnfreeze;
     /** 半屏浮层承载形态（从快捷方式进入）；全屏页为 false。 */
     private boolean panelMode;
+    /**
+     * 上次真正下发给窗口的模糊半径（-1 = 未知，需要重压一次）。
+     * 每次 setAttributes 带模糊半径，系统都会重放一次模糊过渡（约 0.5s），
+     * 表现就是「解锁/回前台时列表自己糊一下再弹回来」——那下闪就是它。
+     * 档位没变就不要再写窗口属性。
+     */
+    private int appliedWindowBlurRadius = -1;
+    /** 半屏外侧遮罩上次下发的模糊半径（-1 = 未下发）；理由同上。 */
+    private int appliedPanelBlurRadius = -1;
+    /** 上一次 onPause 是不是熄屏/锁屏引起的（用来识别「解锁回前台」这一次）。 */
+    private boolean pausedWhileScreenOff;
+    /**
+     * 熄屏解锁回来的这一次：系统在解锁过渡里会反复刷掉窗口模糊标志，
+     * 我们每补压一次它就整屏重放一段模糊过渡——连列表自己都会被糊一下。
+     * 这一次干脆不补压，模糊留到下次正常切前后台时再压。
+     */
+    private boolean blurPausedForUnlock;
     /**
      * 冷启动遮罩：HyperOS 的「预启动动画」会在应用窗口下方铺一张纯白（夜间纯黑）底板，
      * 启动动画收尾前不会撤掉。页面是半透明窗口，会把这层底板透出来，观感就是「先闪白/黑，再变透明」。
@@ -1502,8 +1532,10 @@ public class FreezeListActivity extends BaseActivity {
         seedPanelFabDefaults();
         seedFullscreenFabDefaults();
         seedFullscreenFabSurface40();
+        seedFabSurfaceSolid();
         seedHeaderSurface();
         seedFoldedSettingsDefaults();
+        seedPanelRadius();
         fabDx = prefs().getInt(lk(KEY_FAB_DX), 0);
         fabDy = Math.max(0, prefs().getInt(lk(KEY_FAB_DY),
                 panelMode ? PANEL_FAB_DY_DEFAULT : FAB_DY_DEFAULT));
@@ -1884,6 +1916,27 @@ public class FreezeListActivity extends BaseActivity {
     }
 
     /**
+     * 底部冻结按钮「透明度」出厂值由 40%（档位 60）改为 0%（档位 100，不透明）。
+     * 只替换仍是旧出厂值 60 的设备——用户自己调过的档位一律不动。
+     * 两种形态各存一份（full_fab_surface / panel_fab_surface），一起迁移。
+     */
+    private void seedFabSurfaceSolid() {
+        if (prefs().getBoolean(KEY_FAB_SURFACE_SEED_SOLID, false)) {
+            return;
+        }
+        SharedPreferences.Editor e = prefs().edit();
+        if (prefs().getInt(KEY_FULL_FAB_SURFACE, FULL_FAB_SURFACE_DEFAULT)
+                == FAB_SURFACE_LEGACY_40) {
+            e.putInt(KEY_FULL_FAB_SURFACE, FULL_FAB_SURFACE_DEFAULT);
+        }
+        if (prefs().getInt("panel_" + KEY_FAB_SURFACE, PANEL_FAB_SURFACE_DEFAULT)
+                == FAB_SURFACE_LEGACY_40) {
+            e.putInt("panel_" + KEY_FAB_SURFACE, PANEL_FAB_SURFACE_DEFAULT);
+        }
+        e.putBoolean(KEY_FAB_SURFACE_SEED_SOLID, true).apply();
+    }
+
+    /**
      * 全屏顶栏（横幅）档位：独立记忆，默认全透明（「横幅透明度」100%）。
      * 老版本落过盘且仍是实心的，按新默认换掉一次；手动调过的档位保留。
      */
@@ -1901,6 +1954,21 @@ public class FreezeListActivity extends BaseActivity {
         prefs().edit().putBoolean(KEY_HEADER_CLEAR_SEED, true).apply();
     }
 
+    /**
+     * 顶部圆角出厂值从 70 改成 0 的一次性迁移。
+     *
+     * <p>70 是加这个设置时的临时值（对齐旧的固定 20dp）；口径确认成「默认直角」后，
+     * 那段时间存进去的 70 要清一次，让所有人回到 0；清过就写标记，
+     * 之后用户自己拖出来的值不再被覆盖。
+     */
+    private void seedPanelRadius() {
+        if (prefs().getBoolean(KEY_PANEL_RADIUS_SEEDED, false)) {
+            return;
+        }
+        prefs().edit().remove(KEY_PANEL_RADIUS)
+                .putBoolean(KEY_PANEL_RADIUS_SEEDED, true).apply();
+    }
+
     /** 设置栏目「默认折叠」升级：老版本默认展开的存量状态一次性收起，让「默认折叠」立刻生效。 */
     private void seedFoldedSettingsDefaults() {
         if (prefs().getBoolean(KEY_SETTINGS_FOLD_SEEDED, false)) {
@@ -1913,8 +1981,38 @@ public class FreezeListActivity extends BaseActivity {
         e.putBoolean(KEY_SETTINGS_FOLD_SEEDED, true).apply();
     }
 
+    /**
+     * 半屏窗口铺到屏幕物理边缘。
+     *
+     * <p>默认的 cutout 模式会把窗口内容限制在屏幕圆角/挖孔的安全区内，面板左右与底部
+     * 就会露出 2~3px 的桌面（用户 2026-12-06 反馈「半屏底部、左边、右边都漏光」，
+     * 实测边缘像素是壁纸色、往里两像素才是面板色）。全屏页也是同一个成因，
+     * 只是整页同色不容易看出来。
+     *
+     * <p>API 30+ 用 ALWAYS（四角都放行），28/29 只支持 SHORT_EDGES。
+     */
+    private void applyEdgeToEdgeCutout() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
+            return;
+        }
+        try {
+            android.view.Window w = getWindow();
+            android.view.WindowManager.LayoutParams lp = w.getAttributes();
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams
+                        .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            } else {
+                lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams
+                        .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
+            w.setAttributes(lp);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 半屏浮层形态：圆角面板默认占屏幕一半，拖把手可改高度，上方透出桌面。 */
     private void setupPanel() {
+        applyEdgeToEdgeCutout();
         // 一律按「窗口真实高度」算，不能用 resources 的 heightPixels：
         // 本机实测 resources 给的是可用区 2620，窗口/content 实际是 2772（差 152px 底栏），
         // 用它算默认高度会得到 2620/2 = 1310，只占物理屏 47.3%，看着就不是「一半」。
@@ -1942,6 +2040,8 @@ public class FreezeListActivity extends BaseActivity {
         }
         // 高版本叠加窗口模糊，让上方桌面呈现磨砂效果；不支持时仅保留半透明遮罩
         applyBackdropStrength();
+        // 顶部圆角档位（0 = 直角）：必须在背景铺好之后刷一次，之后改档位就地重设
+        applyPanelRadius();
     }
 
     /**
@@ -1987,13 +2087,26 @@ public class FreezeListActivity extends BaseActivity {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             try {
                 android.view.Window w = getWindow();
-                w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
-                android.view.WindowManager.LayoutParams attrs = w.getAttributes();
                 // 满档 28dp，与 2.9.9 一致：默认 20 档约 5.6dp。
                 // 新窗口的头一两帧系统还没把模糊叠上，模糊半径越小这段过渡越看不出
                 int maxRadius = Ui.dp(this, 28);
-                attrs.setBlurBehindRadius(Math.round(maxRadius * pct / 100f));
-                w.setAttributes(attrs);
+                int want = Math.round(maxRadius * pct / 100f);
+                // 解锁回来的这一次先不压（理由见 applyWindowBlur 里的同一处）
+                if (blurPausedForUnlock && want > 0) {
+                    return;
+                }
+                // 回前台会被排到 0/120/350/700/1200 五个时间点重压；同档位重复下发时，
+                // 系统会每次都重放一段模糊过渡（列表跟着糊一下），所以只在变化时才写属性。
+                // 切后台时系统可能把模糊标志刷掉，那种情况（标志不在）仍然重压一次。
+                android.view.WindowManager.LayoutParams cur = w.getAttributes();
+                boolean flagOn = (cur.flags
+                        & android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0;
+                if (want != appliedPanelBlurRadius || !flagOn) {
+                    w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+                    cur.setBlurBehindRadius(want);
+                    w.setAttributes(cur);
+                    appliedPanelBlurRadius = want;
+                }
             } catch (Exception ignored) {
             }
         }
@@ -2009,6 +2122,63 @@ public class FreezeListActivity extends BaseActivity {
     private void applyPanelSurface() {
         applySurface(findViewById(R.id.panel),
                 prefs().getInt(lk(KEY_SURFACE), SURFACE_SOLID));
+    }
+
+    /** 「顶部圆角」档位：0–100，出厂 {@link #PANEL_RADIUS_DEFAULT}。 */
+    private int panelRadiusPct() {
+        return clampInt(prefs().getInt(KEY_PANEL_RADIUS, PANEL_RADIUS_DEFAULT), 0, 100);
+    }
+
+    /** 档位换算成像素：0 = 直角，100 = {@link #PANEL_RADIUS_MAX_DP}。 */
+    private float panelRadiusPx() {
+        return Ui.dp(this, PANEL_RADIUS_MAX_DP * panelRadiusPct() / 100f);
+    }
+
+    /**
+     * 把半屏面板的顶部圆角刷成当前档位：改现有背景的 corner radii + 重建 outline。
+     *
+     * <p>只改 drawable 的圆角、不重建背景——面板底可能是 bg_sheet（经典/黑白）、
+     * 纯色 GradientDrawable（默认）或液态/光晕的图层，重建会把透明度档位和描边一起丢掉。
+     * <p>下两角固定直角：面板贴着屏幕底，圆角会在底部露出两道缝。
+     */
+    private void applyPanelRadius() {
+        if (!panelMode) {
+            return;
+        }
+        View panel = findViewById(R.id.panel);
+        if (panel == null) {
+            return;
+        }
+        final float r = panelRadiusPx();
+        android.graphics.drawable.Drawable bg = panel.getBackground();
+        if (bg != null) {
+            setPanelTopRadius(bg.mutate(), r);
+        }
+        panel.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, android.graphics.Outline outline) {
+                float[] radii = new float[]{r, r, r, r, 0, 0, 0, 0};
+                android.graphics.Path path = new android.graphics.Path();
+                path.addRoundRect(0, 0, view.getWidth(), view.getHeight(),
+                        radii, android.graphics.Path.Direction.CW);
+                outline.setConvexPath(path);
+            }
+        });
+        panel.setClipToOutline(true);
+    }
+
+    /** 递归给背景里的纯色层设「上圆角、下直角」；图层叠加（液态/光晕）逐层都设一遍。 */
+    private static void setPanelTopRadius(android.graphics.drawable.Drawable d, float r) {
+        float[] radii = new float[]{r, r, r, r, 0, 0, 0, 0};
+        if (d instanceof android.graphics.drawable.GradientDrawable) {
+            ((android.graphics.drawable.GradientDrawable) d).setCornerRadii(radii);
+        } else if (d instanceof android.graphics.drawable.LayerDrawable) {
+            android.graphics.drawable.LayerDrawable ld =
+                    (android.graphics.drawable.LayerDrawable) d;
+            for (int i = 0; i < ld.getNumberOfLayers(); i++) {
+                setPanelTopRadius(ld.getDrawable(i), r);
+            }
+        }
     }
 
     /** 底部雪花按钮底板：与面板同一套档位，值单独记忆；点按/长按行为不变。 */
@@ -2343,22 +2513,11 @@ public class FreezeListActivity extends BaseActivity {
                 removeLiquidPageBg();
                 View panelLiquid = findViewById(R.id.panel);
                 if (panelLiquid != null) {
+                    // 圆角与 outline 交给 applyPanelRadius（读「顶部圆角」档位），这里不再写死 20dp
                     panelLiquid.setBackground(liquidGlassBg(true));
-                    // 液态 Drawable 是方角自绘，靠 outline 裁成半屏上圆角
-                    final float pr = Ui.dp(this, 20);
-                    panelLiquid.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                        @Override
-                        public void getOutline(android.view.View view, android.graphics.Outline outline) {
-                            float[] radii = new float[]{pr, pr, pr, pr, 0, 0, 0, 0};
-                            android.graphics.Path path = new android.graphics.Path();
-                            path.addRoundRect(0, 0, view.getWidth(), view.getHeight(),
-                                    radii, android.graphics.Path.Direction.CW);
-                            outline.setConvexPath(path);
-                        }
-                    });
-                    panelLiquid.setClipToOutline(true);
                 }
                 applyPanelSurface();
+                applyPanelRadius();
                 applyPanelBottomIconTone();
             } else {
                 installLiquidPageBg();
@@ -2401,6 +2560,7 @@ public class FreezeListActivity extends BaseActivity {
                 panel.setBackgroundResource(R.drawable.bg_sheet);
             }
             applyPanelSurface();
+            applyPanelRadius();
             applyPanelBottomIconTone();
         } else {
             View root = findViewById(R.id.page_root);
@@ -2568,13 +2728,41 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 液态皮肤的玻璃面板：半屏做上圆角、弹窗四角全圆；液态色光垫底，不靠窗口透出。 */
     private android.graphics.drawable.Drawable liquidGlassBg(boolean panel) {
+        float panelRadius = panel ? panelRadiusPx() : Ui.dp(this, 16);
         if (Skin.liquidGlass(this)) {
             // 光晕：半屏面板同用模糊壁纸 + 光影式细边，上圆角交给 outline 裁剪
-            return Ui.liquidGlassLayerBg(this, Skin.night(this),
-                    Ui.dp(this, panel ? 20 : 16));
+            return Ui.liquidGlassLayerBg(this, Skin.night(this), panelRadius);
         }
         boolean night = Skin.night(this);
-        float radius = Ui.dp(this, panel ? 20 : 16);
+        float radius = panelRadius;
+        if (Skin.treasure(this)) {
+            // 默认皮肤：面板直接取页面主底色，不再叠 Ui.liquidGlassPct 那层夜间玻璃雾。
+            // 那层雾是「色光垫底 + 半透玻璃」时代的遗留：深色 22% 黑压在 #121A26 上实测得到
+            // (14,20,30)，半屏面板就比全屏整页深一档（用户 2026-12-06 反馈）。
+            // 现在 bgTop == bgBottom（深色 #121A26 / 浅色 #EBF3FC），面板与全屏同色，
+            // 只留 1dp 细描边勾圆角，与设置页/快面板卡片的同色口径一致。
+            int skin = Skin.TREASURE;
+            android.graphics.drawable.GradientDrawable g =
+                    new android.graphics.drawable.GradientDrawable();
+            g.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+            int top = GlassPalettes.bgTop(skin, night);
+            int bottom = GlassPalettes.bgBottom(skin, night);
+            if (top == bottom) {
+                g.setColor(top);
+            } else {
+                g.setColors(new int[]{top, bottom});
+                g.setOrientation(android.graphics.drawable.GradientDrawable
+                        .Orientation.TOP_BOTTOM);
+            }
+            float r = radius;
+            g.setCornerRadii(panel
+                    ? new float[]{r, r, r, r, 0, 0, 0, 0}
+                    : new float[]{r, r, r, r, r, r, r, r});
+            // 不画描边：面板与全屏整页是同一个颜色，加 1dp 边只会在左右/底部露成一条
+            // 比面板亮的细线，看着就像面板边缘漏光（用户 2026-12-06 反馈）。
+            // 半屏面板靠顶部圆角与上方遮罩区分，不需要额外勾边。
+            return g;
+        }
         android.graphics.drawable.Drawable layer =
                 Ui.liquidLayerBg(this, night, Ui.liquidGlassPct(this, night), radius);
         if (panel && layer instanceof android.graphics.drawable.LayerDrawable) {
@@ -2713,14 +2901,33 @@ public class FreezeListActivity extends BaseActivity {
         }
         try {
             android.view.WindowManager.LayoutParams attrs = w.getAttributes();
-            if (pct <= 0 || hidesTuningRows()) {
+            // 整页已是实心（全屏背景 100%）时，窗口模糊被这层底色完全挡住，一点看不见；
+            // 但只要窗口带着模糊标志，解锁/回前台时系统就会把它重放一遍，
+            // 表现是列表自己糊一下再弹回来。看不见的模糊一律不下发。
+            boolean invisible = fullSurfacePct() >= SURFACE_SOLID;
+            int want = (pct <= 0 || hidesTuningRows() || invisible)
+                    ? 0 : Math.round(Ui.dp(this, 28) * pct / 100f);
+            if (want > 0 && blurPausedForUnlock) {
+                // 解锁回来的这一次不补压：系统会为每次下发重放一段模糊过渡，
+                // 整屏（含列表）都会先糊一下再弹回来，那下闪比模糊本身更明显
+                return;
+            }
+            boolean flagOn = (attrs.flags
+                    & android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0;
+            // 档位没变、窗口上的模糊标志也还在：不写属性（系统会重放一次模糊过渡）。
+            // 切后台时系统可能把标志刷掉，这种情况仍然要重压一次。
+            if (want == appliedWindowBlurRadius && (want > 0) == flagOn) {
+                return;
+            }
+            if (want <= 0) {
                 w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
                 attrs.setBlurBehindRadius(0);
             } else {
                 w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
-                attrs.setBlurBehindRadius(Math.round(Ui.dp(this, 28) * pct / 100f));
+                attrs.setBlurBehindRadius(want);
             }
             w.setAttributes(attrs);
+            appliedWindowBlurRadius = want;
         } catch (Throwable ignored) {
         }
     }
@@ -3987,6 +4194,47 @@ public class FreezeListActivity extends BaseActivity {
     }
 
     /**
+     * 离开页面时把窗口模糊撤掉。
+     * 本机（HyperOS）在解锁过渡里会把窗口模糊整屏重放一遍：清晰 → 渐渐糊住 → 突然弹回清晰，
+     * 连列表自己都被糊一下，看起来就是「解锁闪一下」。窗口上只要还带着模糊标志就会这样，
+     * 与我们是否重新下发无关（实测过渡走完 3s 后再补压就不会糊）。
+     * 所以熄屏/切后台先把标志撤掉，回前台、过渡走完再补压。
+     */
+    private void dropWindowBlur() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) {
+            return;
+        }
+        try {
+            android.view.Window w = getWindow();
+            if (w == null) {
+                return;
+            }
+            android.view.WindowManager.LayoutParams attrs = w.getAttributes();
+            w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+            attrs.setBlurBehindRadius(0);
+            w.setAttributes(attrs);
+            appliedWindowBlurRadius = 0;
+            appliedPanelBlurRadius = 0;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 解锁回前台：等过渡走完再补压一次窗口模糊（过渡期间补压会被系统重放成「糊一下」）。 */
+    private void restoreWindowBlurAfterUnlock() {
+        getWindow().getDecorView().postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            blurPausedForUnlock = false;
+            if (panelMode) {
+                applyBackdropStrength();
+            } else {
+                applyWindowBackdrop();
+            }
+        }, 1200);
+    }
+
+    /**
      * 半屏回到前台后分多个时间点重压外侧遮罩与窗口模糊。
      * 系统在切后台/回前台的过程中会多次刷新窗口属性（模糊标志常被清掉），
      * 单次 onResume 压不住，这里补压到 1.2s，与状态栏外观的处理保持一致。
@@ -4620,6 +4868,12 @@ public class FreezeListActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        // 熄屏→解锁回来的这一次不重压窗口模糊（否则系统会把整屏重放一遍模糊，列表跟着糊一下）
+        blurPausedForUnlock = pausedWhileScreenOff;
+        pausedWhileScreenOff = false;
+        if (blurPausedForUnlock) {
+            restoreWindowBlurAfterUnlock();
+        }
         // 每次进入前台把本地配置同步给模块一次：开机后即使没做过任何设置动作，
         // 打开一次凚也能把名单/方式写进 /data/system；失败则下次前台重试。
         if (!configSyncDone) {
@@ -4764,6 +5018,12 @@ public class FreezeListActivity extends BaseActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        // 记下这次离开是不是「熄屏/锁屏」：解锁回来那一次要避开重压窗口模糊
+        android.os.PowerManager pm =
+                (android.os.PowerManager) getSystemService(android.content.Context.POWER_SERVICE);
+        pausedWhileScreenOff = pm != null && !pm.isInteractive();
+        // 离开页面先把窗口模糊撤掉（见 dropWindowBlur 的注释）
+        dropWindowBlur();
         // 退后台前再压一次快照开关：系统是在这之后才给任务截图，
         // 默认半屏时不能把当前全屏页留成下一次启动的预览图
         if (!panelMode) {
@@ -16564,6 +16824,37 @@ public class FreezeListActivity extends BaseActivity {
                 }
             });
             opacityRows.put("inner", new View[]{innerLabel, innerBar});
+
+            // 顶部圆角：0 = 直角、100 = 最圆（28dp）；只作用于半屏面板，全屏没有这张卡
+            final TextView radiusLabel = new TextView(this);
+            radiusLabel.setTextSize(11);
+            radiusLabel.setTextColor(getColor(R.color.text_secondary));
+            final SeekBar radiusBar = new SeekBar(this);
+            radiusBar.setMax(100);
+            int radiusStart = panelRadiusPct();
+            radiusBar.setProgress(radiusStart);
+            radiusLabel.setText("顶部圆角：" + radiusStart + "%");
+            radiusBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override
+                public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) {
+                        return;
+                    }
+                    prefs().edit().putInt(KEY_PANEL_RADIUS, clampInt(p, 0, 100)).apply();
+                    radiusLabel.setText("顶部圆角：" + p + "%");
+                    // 背景圆角 + outline 一起重建，松手前就能看到面板变化
+                    applyPanelRadius();
+                }
+
+                @Override
+                public void onStartTrackingTouch(SeekBar sb) {
+                }
+
+                @Override
+                public void onStopTrackingTouch(SeekBar sb) {
+                }
+            });
+            opacityRows.put("radius", new View[]{radiusLabel, radiusBar});
         } else {
             // 全屏背景透明度：整页底板（含状态栏那条）一起淡出
             final TextView bgLabel = new TextView(this);
@@ -16742,7 +17033,7 @@ public class FreezeListActivity extends BaseActivity {
         // 全屏：横幅、搜索、列表图标、全屏背景、全屏外模糊、设置页与快面板透明度、设置页与快面板字体
         // 半屏：列表图标、半屏面板、半屏外侧、设置页与快面板透明度、设置页与快面板字体
         String[] opacityOrder = panelMode
-                ? new String[]{"icon", "inner", "outer", "settings", "font"}
+                ? new String[]{"icon", "inner", "radius", "outer", "settings", "font"}
                 : new String[]{"header", "search", "icon", "bg", "blur", "settings", "font"};
         for (String key : opacityOrder) {
             View[] row = opacityRows.get(key);

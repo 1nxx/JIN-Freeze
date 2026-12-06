@@ -2,9 +2,12 @@
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <!-- 半屏面板底色与全屏列表同一底色，两形态观感一致；
-         透明度由 applyPanelSurface 统一调这一层的 alpha，面板与底栏一起变 -->
+         透明度由 applyPanelSurface 统一调这一层的 alpha，面板与底栏一起变。
+         圆角不在这里写死：由「界面调节 → 顶部圆角」档位决定
+         （FreezeListActivity.applyPanelRadius 改 cornerRadii + outline），
+         出厂 0 就是直角，所以这里给 0，避免首帧先圆一下再变方。 -->
     <solid android:color="@color/page_bg" />
     <corners
-        android:topLeftRadius="20dp"
-        android:topRightRadius="20dp" />
+        android:topLeftRadius="0dp"
+        android:topRightRadius="0dp" />
 </shape>

@@ -13,14 +13,34 @@
         android:clickable="true"
         android:focusable="false" />
 
+    <!-- 启动/收起过渡：由 playIntro 置为可见并从透明压暗，未播放时保持不可见。
+         位置必须留在 panel 之前：2.9.99 里它被 panel 的 16dp elevation 压在下面，
+         所以只压暗面板上方的桌面，面板全程可见；2.10.43 为修「底部按钮被面板压住」
+         去掉了 panel 的 elevation，两者同层级后按 XML 顺序绘制，这层黑就会盖住整个
+         面板（连列表一起黑 900ms）。同层级、声明在前 = 回到 2.9.99 的观感。 -->
+    <View
+        android:id="@+id/panel_intro_scrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/launch_scrim"
+        android:clickable="true"
+        android:focusable="false"
+        android:visibility="gone" />
+
+    <!-- 面板不设 elevation：底部冻结按钮（fab_group）在默认/光晕下 elevation 恒为 0
+         （要关掉系统阴影，否则透明度拉满时留一圈八角残影），面板若带 16dp 就会把按钮
+         整颗压在下面——实测半屏两颗按钮都看不见、点击还落到面板上
+         （用户 2026-12-06 反馈）。同 z 时按 XML 顺序绘制，fab_group 声明在后面，
+         自然压在面板之上，这也是按钮能露出来的唯一保证。 -->
     <LinearLayout
         android:id="@+id/panel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
+        android:layout_marginBottom="-2dp"
+        android:paddingBottom="2dp"
         android:background="@drawable/bg_sheet"
         android:clickable="true"
-        android:elevation="16dp"
         android:orientation="vertical">
 
         <!-- 可拖动把手：视觉是 36dp 细横条，热区放大到 22dp 高 -->
@@ -256,15 +276,6 @@
         android:padding="10dp"
         android:scaleType="fitCenter"
         android:src="@drawable/ic_check_badge"
-        android:visibility="gone" />
-    <!-- 启动/收起过渡：由 playIntro 置为可见并从透明压暗，未播放时保持不可见 -->
-    <View
-        android:id="@+id/panel_intro_scrim"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="@color/launch_scrim"
-        android:clickable="true"
-        android:focusable="false"
         android:visibility="gone" />
 
 </FrameLayout>
