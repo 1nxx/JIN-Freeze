@@ -67,7 +67,11 @@ public class LiquidBgView extends View {
         boolean lg = Skin.liquidGlass(getContext());
         // 两款玻璃各带一套「软雾」布局（无硬边），不跟流光的形态走
         int shape = Skin.shape(getContext());
-        LiquidShape.Spec[] specs = lg ? LiquidGlassBg.specs(night)
+        // 经典：色团颜色恒等于底色（ClassicBg.blobColor），叠上去肉眼完全看不见，
+        // 却要软件逐像素渲染 4 张 512² 位图（约 4MB）再每帧画 4 次空位图。
+        // 直接空数组跳过整条色光链路，外观一像素都不变。
+        LiquidShape.Spec[] specs = classic ? new LiquidShape.Spec[0]
+                : lg ? LiquidGlassBg.specs(night)
                 : family >= 0 ? GlassPalettes.specs(family, night) : LiquidShape.specs(shape);
         int theme = Skin.theme(getContext());
         int alpha = lg ? LiquidGlassBg.baseAlpha(night)
