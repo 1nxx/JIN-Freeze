@@ -6,6 +6,7 @@ import com.jin.freeze.core.AuthMode;
 import com.jin.freeze.core.PrivShell;
 import com.jin.freeze.core.ShortcutSync;
 import com.jin.freeze.ui.LiquidClock;
+import com.jin.freeze.ui.ThemeMode;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -37,6 +38,8 @@ public class JinApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        // 「主题模式」先于任何界面创建下发，避免冷启动先按系统深浅画一帧再跳色
+        ThemeMode.apply(this);
         LiquidClock.init(this);
         AuthMode.init(this);
         PrivShell.init(this);

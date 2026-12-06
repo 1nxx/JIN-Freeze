@@ -172,6 +172,11 @@ public final class AppActionSheet {
         default void swapFreezeStyle() {
             // 默认空实现
         }
+
+        /** 选项框关闭（含点空白、返回键、切深浅重建导致的销毁）。 */
+        default void onSheetDismissed() {
+            // 默认空实现：不关心关闭时机的页面不用 override
+        }
     }
 
     private AppActionSheet() {
@@ -353,6 +358,8 @@ public final class AppActionSheet {
         sheet.getBehavior().setState(BottomSheetBehavior.STATE_EXPANDED);
         // show 之后 BottomSheet 还会再套一层，用 onShow 再兜一次底，确保容器不留方角白底
         sheet.setOnShowListener(d -> makeSheetTransparent(sheet));
+        // 关闭回调：调用方靠它清「当前开着哪个弹层」（切深浅重建前要记住入口）
+        sheet.setOnDismissListener(d -> actions.onSheetDismissed());
 
         // 选项框固定位置：标题行与内容区都不接受拖动，按住空白处也不会整块平移
         sheet.show();

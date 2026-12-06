@@ -5,7 +5,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 
 /**
- * 背景皮肤（出厂默认是「默认」= 静止浅灰白底，值 {@link #CLASSIC}）：
+ * 背景皮肤（出厂默认是「默认」= TREASURE，值 7）：
  * <ul>
  *   <li>{@link #CLASSIC} 「默认」——静止浅灰白底（{@code #F2F5F9}），深色自动配套，无漂移不耗电</li>
  *   <li>{@link #GLASS} 「光影」——冷调渐变 + 柔光 + 玻璃面板（渐变 / 高光 / 细描边）</li>
@@ -46,28 +46,34 @@ public final class Skin {
     /**
      * 「典藏」——浅色取冰霜配色但色团用 FALLOFF_SILK（21 档连续衰减）平滑无圈线；
      * 两模式都静态不跑表。现名「默认」（出厂默认皮肤）：
-     * **深色整套走 DeepGrayBg**（原「深灰」皮肤已并入默认深色，不再单列入口），
-     * 背景统一 #121A26，见 GlassPalettes；浅色仍走 TreasureBg 原配色。
+     * **深色整套走 ClassicGrayBg**（原「深空灰」皮肤的配色完整替换默认深色，页面 #171B22，
+     * 入口已移除）；浅色仍走 TreasureBg 原配色。见 GlassPalettes。
      */
     public static final int TREASURE = 7;
-    /** 旧「深灰」皮肤的存档值（已移除）：读档时映射到 {@link #TREASURE}（默认深色即深灰）。 */
+    /** 旧「深灰」皮肤的存档值（已移除）：读档时映射到 {@link #TREASURE}。 */
     private static final int LEGACY_DEEP_GRAY = 8;
+    /** 旧「深空灰」皮肤的存档值（已移除）：其配色已成为默认深色，读档映射回 {@link #TREASURE}。 */
+    private static final int LEGACY_CLASSIC_GRAY = 9;
 
-    /** 皮肤显示名，下标即皮肤值。典藏改名「默认」（出厂默认皮肤），原「默认」改「经典」，原「经典」改「黑白」。 */
-    public static final String[] NAMES = {"黑白", "流光", "经典", "光影", "光晕", "冰霜", "深海", "默认"};
+    /** 皮肤显示名，下标即皮肤值。下标 8 / 9 是旧「深灰」「深空灰」占位（读档已被映射，不会被取到）。
+     *  典藏改名「默认」（出厂默认皮肤），原「默认」改「经典」，原「经典」改「黑白」。 */
+    public static final String[] NAMES = {"黑白", "流光", "经典", "光影", "光晕", "冰霜", "深海", "默认",
+            "（旧深灰，已并入默认）", "（旧深空灰，已并入默认）"};
     public static final int COUNT = NAMES.length;
 
     /**
      * 「柔光」组：光影 / 光晕 / 冰霜 / 深海四款归为一个主题皮肤，
-     * 默认变体是光晕。组内通过「色彩风格」切换。
+     * 默认变体是光晕。组内通过「色彩风格」切换。「深空灰」不属于柔光组，不在此列。
      */
     public static final int[] SOFT_GLOW_VALUES = {LIQUID_GLASS, GLASS, FROST, ABYSS};
     public static final String[] SOFT_GLOW_NAMES = {"光晕", "光影", "冰霜", "深海"};
 
-    /** 选择列表的显示顺序：默认（典藏）、经典、黑白、柔光、流光。 */
+    /** 选择列表的显示顺序：默认、经典、黑白、柔光、流光。 */
     public static final String[] PICKER_NAMES = {"默认", "经典", "黑白", "柔光", "流光"};
-    /** PICKER_NAMES 各行对应的皮肤值；柔光行（下标 3）用 {@link #SOFT_GLOW_VALUES}[0] 作默认。 */
+    /** PICKER_NAMES 各行对应的皮肤值；柔光行用 {@link #SOFT_GLOW_VALUES}[0] 作默认。 */
     private static final int[] PICKER_SKINS = {TREASURE, CLASSIC, DEFAULT, LIQUID_GLASS, LIQUID};
+    /** 「柔光」行在 PICKER_NAMES 里的下标：3；弹窗的 which 判断一律用这个常量。 */
+    public static final int SOFT_GLOW_PICKER_INDEX = 3;
 
     private static final String PREFS = "freeze_list";
     private static final String KEY = "bg_skin";
@@ -86,8 +92,8 @@ public final class Skin {
     }
 
     private static int valid(int v) {
-        // 旧存档里的「深灰」（8）并入默认：默认深色即深灰配色
-        if (v == LEGACY_DEEP_GRAY) {
+        // 旧存档的「深灰」（8）并入默认；「深空灰」（9）的配色已成为默认深色，同样并入
+        if (v == LEGACY_DEEP_GRAY || v == LEGACY_CLASSIC_GRAY) {
             return TREASURE;
         }
         if (v == LIQUID || v == CLASSIC || v == GLASS || v == LIQUID_GLASS
@@ -114,7 +120,7 @@ public final class Skin {
         return c != null && get(c) == LIQUID;
     }
 
-    /** 当前是否为「默认」皮肤（静止浅灰白底）。 */
+    /** 当前是否为「经典」皮肤（静止浅灰白底）。不含「深空灰」，后者走光影家族链路。 */
     public static boolean classic(Context c) {
         return c != null && get(c) == CLASSIC;
     }
@@ -145,8 +151,9 @@ public final class Skin {
     }
 
     /**
-     * 光影家族：光影 / 冰霜 / 深海 / 典藏 四款共用同一套「渐变底 + 柔光色团 + 玻璃面板」引擎，
-     * 只有配色不同。非家族返回 -1。配色分发见 {@link GlassPalettes}。
+     * 光影家族：光影 / 冰霜 / 深海 / 典藏 四款共用同一套
+     * 「渐变底 + 柔光色团 + 玻璃面板（页面同色 + 1dp 高亮细边）」引擎，只有配色不同。
+     * 非家族返回 -1。配色分发见 {@link GlassPalettes}。
      */
     public static int glassFamily(Context c) {
         if (c == null) {
@@ -211,10 +218,10 @@ public final class Skin {
         }
     }
 
-    /** 皮肤值在选择列表里的行号（{@link #PICKER_NAMES} 下标）；柔光组统一回 3。 */
+    /** 皮肤值在选择列表里的行号（{@link #PICKER_NAMES} 下标）；柔光组统一回柔光行。 */
     public static int indexOf(int skin) {
         int v = valid(skin);
-        if (isSoftGlow(v)) return 3;
+        if (isSoftGlow(v)) return SOFT_GLOW_PICKER_INDEX;
         for (int i = 0; i < PICKER_SKINS.length; i++) {
             if (PICKER_SKINS[i] == v) {
                 return i;

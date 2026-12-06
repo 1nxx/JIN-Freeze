@@ -714,7 +714,33 @@ public class FreezeListActivity extends BaseActivity {
     /** 打开选应用页期间不让「隐藏半屏后台」把面板收掉，否则回传结果没人接。 */
     private boolean pickerOpen;
 
-    private boolean working;
+    /**
+     * 批量冻结 / 解冻是否在跑。做成静态：任务跑在全局 IO 线程池里，切深浅色重建 Activity
+     * 并不会打断它，但新实例若以为「没在跑」就会表现为进度没了、按钮又能点、再点一次重来。
+     */
+    private static volatile boolean working;
+    /** 本轮任务的开始 / 结束时刻：新实例靠它补进度、补一次刷新。 */
+    private static long batchStartStamp;
+    private static long batchDoneStamp;
+    /** 本轮任务的进度文案（「正在冻结 3 个应用…」）：重建后原样贴回标题栏。 */
+    private static String batchProgressText;
+    /** 本实例的创建时刻：早于它的完成事件是上一个实例跑完的，要补一次刷新。 */
+    private long createdStamp;
+
+    /** 开始一轮批量操作：记开始时刻，清掉上一轮的完成标记。 */
+    private void beginWorking() {
+        working = true;
+        batchStartStamp = android.os.SystemClock.uptimeMillis();
+        batchDoneStamp = 0;
+        batchProgressText = null;
+    }
+
+    /** 一轮批量操作结束（含异常路径）：复位并留完成时刻，重建后的新实例据此补刷新。 */
+    private void finishWorking() {
+        working = false;
+        batchDoneStamp = android.os.SystemClock.uptimeMillis();
+        batchProgressText = null;
+    }
     /** 诊断包生成中：连续点按 logo 只跑一次，避免生成多份重复 zip。 */
     private boolean diagExporting;
     private boolean editMode;
@@ -901,6 +927,23 @@ public class FreezeListActivity extends BaseActivity {
     /** 切深浅色重建后要把快面板重新打开（以及是否要保持展开态）。 */
     private static boolean quickPanelReopenPending;
     private static boolean quickPanelReopenExpanded;
+    /** 当前快面板的真实展开态：由展开 / 收起按钮直接维护，重建时按它恢复（不靠窗口高度猜）。 */
+    private boolean quickPanelExpandedNow;
+    /** 切深浅重建时暂存的页面级临时状态：多选（含已选集合）/ 移除模式 / 移动模式。 */
+    private static boolean uiRestoreSelectMode;
+    private static java.util.ArrayList<String> uiRestoreSelectPkgs;
+    private static boolean uiRestoreEditMode;
+    private static boolean uiRestoreEditUnfreeze;
+    private static boolean uiRestoreMoveMode;
+    /**
+     * 切深浅重建时正开着的弹层：app:包名 / batch / pair / whitelist / hidden / tomb。
+     * 这些是 Dialog / BottomSheetDialog，重建即被系统丢掉，只能记下入口重开。
+     */
+    private static String uiRestoreSheet;
+    /** 当前开着的弹层标识（与 {@link #uiRestoreSheet} 同一套取值），关闭或重建时清空。 */
+    private String openSheetKey;
+    /** 切深浅重建时暂存的搜索框关键字：重建即清空，不补回来等于「搜到一半白搜」。 */
+    private static String uiRestoreQuery;
     private static int settingsReopenScrollY;
     /** 切深浅色重建后要重开的独立弹窗（关于凚 / 更新日志 / 致谢 / 备份 / 恢复）。 */
     private static String infoDialogReopenKey;
@@ -1199,6 +1242,8 @@ public class FreezeListActivity extends BaseActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 记下本实例的诞生时刻：比它晚的「任务完成」事件才需要补刷新
+        createdStamp = android.os.SystemClock.uptimeMillis();
         panelMode = isPanelMode();
         // 冷启动（桌面图标/抽屉进入）时先按实心出，避开系统预启动动画的纯白/纯黑底板。
         // 只在这个「消除启动白底」开关打开、且模块 hook 没装上时才兜底；
@@ -2185,7 +2230,8 @@ public class FreezeListActivity extends BaseActivity {
     private void applyFabSurface() {
         // 流光 / 光影：按钮底板固定玻璃底，不能再按「透明度」档位压 alpha，
         // 否则会被压成几乎全透明，看着像没渲染。
-        // 经典皮肤与默认一致：走主题圆底 + 用户透明度档位，所以这里只认铺底玻璃的那两款。
+        // 经典 / 黑白走主题圆底 + 用户透明度档位，所以这里只认铺底玻璃的那几款。
+        // （深空灰走玻璃底移植版，透明度档位在 applyFlowingFabBackdrop 里照默认压。）
         if (fabUsesGlass()) {
             applyFlowingFabBackdrop();
             return;
@@ -2196,12 +2242,14 @@ public class FreezeListActivity extends BaseActivity {
         applySurface(unfreezeFab, pct);
     }
 
-    /** 底部冻结按钮是否走玻璃底：流光、光影都走；「默认」与经典走主题圆底 + 透明度档位。 */
+    /** 底部冻结按钮是否走玻璃底：流光、玻璃家族（默认 / 深空灰 / 柔光四款）都走，
+     *  深空灰与默认同款玻璃层叠底；经典 / 黑白走主题圆底 + 透明度档位。 */
     private boolean fabUsesGlass() {
         return Skin.liquid(this) || Skin.glassLike(this);
     }
 
-    /** 柔光组（光晕/光影/冰霜/深海）：页面底与按钮底都是玻璃，但调节项限制要与流光一致。 */
+    /** 柔光组（光晕/光影/冰霜/深海）：页面底与按钮底都是玻璃，但调节项限制要与流光一致。
+     *  「默认」保留全部调节项，不算柔光组。 */
     private boolean softGlowSkin() {
         return Skin.glassLike(this) && !Skin.treasure(this);
     }
@@ -2394,7 +2442,9 @@ public class FreezeListActivity extends BaseActivity {
             scrim.setCornerRadius(Ui.dp(this, 26));
         }
         scrim.setColor(0x1FFFFFFF);
-        scrim.setStroke(Ui.dp(this, 1), getColor(R.color.fab_circle_stroke));
+        // 深色模式沿用原「深空灰」（现默认深色）那颗的描边色，不随资源反色
+        scrim.setStroke(Ui.dp(this, 1), Skin.night(this)
+                ? 0xFF2A2E35 : getColor(R.color.fab_circle_stroke));
         return new android.graphics.drawable.LayerDrawable(
                 new android.graphics.drawable.Drawable[]{plate, scrim});
     }
@@ -2643,7 +2693,7 @@ public class FreezeListActivity extends BaseActivity {
         // 半径必须始终等于整颗按钮的一半（fab_group = 按钮 + 四周 4dp 内边距）：固定 26dp 时
         // 按钮调到 50dp 以上就不再是正圆，会看到四个角被削成圆角方块
         float radius = Ui.dp(this, fabSizeDp + 8) / 2f;
-        // 默认：玻璃层叠底（见 Ui.glassFabBg）
+        // 默认：玻璃层叠底（见 Ui.glassFabBg），关掉 elevation 系统阴影
         boolean treasure = Skin.treasure(this);
         fabGroup.setBackground(fabLayerBg(radius));
         if (treasure) {
@@ -2694,7 +2744,7 @@ public class FreezeListActivity extends BaseActivity {
         // 当时那份背景，底板一重建就被不透明重铺抹掉——默认皮肤下最明显（调到全透明背景不消失）。
         // 玻璃家族（含默认）每次重建后都按档位重压一次；流光的色光底保持固定，
         // 压 alpha 会把色光几乎压没，看着像没渲染。
-        if (Skin.treasure(this)) {
+        if (treasure) {
             int pct = prefs().getInt(panelMode ? lk(KEY_FAB_SURFACE) : KEY_FULL_FAB_SURFACE,
                     panelMode ? PANEL_FAB_SURFACE_DEFAULT : FULL_FAB_SURFACE_DEFAULT);
             applySurface(fabGroup, pct);
@@ -2712,6 +2762,17 @@ public class FreezeListActivity extends BaseActivity {
         boolean night = Skin.night(this);
         if (Skin.liquidGlass(this)) {
             return Ui.liquidGlassFabBg(this, night, radius);
+        }
+        if (Skin.treasure(this) && night) {
+            // 默认深色（原「深空灰」配色）：按钮背景与页面底色一致（#171B22 纯色），不再叠
+            // 玻璃雾——玻璃底是半透明蓝灰叠色，落在纯色深灰页面上会明显偏色；
+            // 只留与其它框框同款的 1dp 高亮细边勾出圆轮廓。
+            android.graphics.drawable.GradientDrawable g =
+                    new android.graphics.drawable.GradientDrawable();
+            g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            g.setColor(GlassPalettes.bgTop(Skin.TREASURE, true));
+            g.setStroke(Ui.dp(this, 1), GlassPalettes.paneStroke(Skin.TREASURE, true));
+            return g;
         }
         if (Skin.glassFamily(this) >= 0) {
             // 光影 / 冰霜 / 深海 / 典藏：同一套玻璃按钮底，配色在 Ui / GlassPane 内部按皮肤分发
@@ -2735,13 +2796,15 @@ public class FreezeListActivity extends BaseActivity {
         }
         boolean night = Skin.night(this);
         float radius = panelRadius;
+        // 默认：半屏面板直接取页面主底色，与全屏逐像素同色、不画描边
+        // （高亮细边只给弹窗 / 卡片 / 搜索框这些「框框」，半屏面板按红线不加边）。
+        // 深色底色 #171B22（原「深空灰」配色），bgTop == bgBottom，口径一致。
         if (Skin.treasure(this)) {
-            // 默认皮肤：面板直接取页面主底色，不再叠 Ui.liquidGlassPct 那层夜间玻璃雾。
             // 那层雾是「色光垫底 + 半透玻璃」时代的遗留：深色 22% 黑压在 #121A26 上实测得到
             // (14,20,30)，半屏面板就比全屏整页深一档（用户 2026-12-06 反馈）。
             // 现在 bgTop == bgBottom（深色 #121A26 / 浅色 #EBF3FC），面板与全屏同色，
             // 只留 1dp 细描边勾圆角，与设置页/快面板卡片的同色口径一致。
-            int skin = Skin.TREASURE;
+            int skin = Skin.get(this);
             android.graphics.drawable.GradientDrawable g =
                     new android.graphics.drawable.GradientDrawable();
             g.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
@@ -3207,15 +3270,15 @@ public class FreezeListActivity extends BaseActivity {
         refreshFullBlurRow();
     }
 
-    /** 主题皮肤选择：默认 / 经典 / 黑白 / 柔光 / 流光（默认置顶）。柔光组内保持当前变体。 */
+    /** 主题皮肤选择：默认 / 经典 / 深空灰 / 黑白 / 柔光 / 流光（默认置顶）。柔光组内保持当前变体。 */
     private void showSkinPickerDialog(final TextView state) {
         showRadioChoiceDialog("主题皮肤", Skin.PICKER_NAMES, null,
                 Skin.indexOf(Skin.get(this)),
                 (dialog, which) -> {
                     dialog.dismiss();
                     int newSkin;
-                    if (which == 3) {
-                        // 柔光行（PICKER_NAMES 下标 3）：已在组内则保持当前变体，否则默认光晕
+                    if (which == Skin.SOFT_GLOW_PICKER_INDEX) {
+                        // 柔光行：已在组内则保持当前变体，否则默认光晕（行号用常量，别写字面量）
                         int cur = Skin.get(this);
                         newSkin = Skin.isSoftGlow(cur) ? cur : Skin.LIQUID_GLASS;
                     } else {
@@ -4914,6 +4977,95 @@ public class FreezeListActivity extends BaseActivity {
                 }
                 showQuickPanel(wantExpanded);
             });
+        }
+        // 切深浅色重建后恢复页面级临时状态：多选（含已选应用）、移除模式、移动模式。
+        // 这些状态只活在内存里，不恢复就会表现为「一切深浅，多选/移除/移动全没了」。
+        final boolean wantSelect = uiRestoreSelectMode;
+        final List<String> wantSel = uiRestoreSelectPkgs;
+        final boolean wantEditMode = uiRestoreEditMode;
+        final boolean wantEditUnfreeze = uiRestoreEditUnfreeze;
+        final boolean wantMoveMode = uiRestoreMoveMode;
+        uiRestoreSelectMode = false;
+        uiRestoreSelectPkgs = null;
+        uiRestoreEditMode = false;
+        uiRestoreEditUnfreeze = false;
+        uiRestoreMoveMode = false;
+        if (wantMoveMode) {
+            getWindow().getDecorView().post(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    setMoveMode(true);
+                }
+            });
+        }
+        if (wantEditMode) {
+            getWindow().getDecorView().post(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    setEditMode(true, wantEditUnfreeze);
+                }
+            });
+        }
+        if (wantSelect) {
+            selectMode = true;
+            selectedPkgs.clear();
+            if (wantSel != null) {
+                selectedPkgs.addAll(wantSel);
+            }
+            getWindow().getDecorView().post(() -> {
+                if (isFinishing() || isDestroyed() || !selectMode) {
+                    return;
+                }
+                // 列表可能还在异步刷新：等一帧再补圈/补顶部图标条/换底部按钮
+                refreshAllCellSelection();
+                updateSelectHint();
+                refreshSelectStrip();
+                updateFabDone();
+            });
+        }
+        // 批量冻结 / 解冻跑在全局 IO 线程池里，切深浅重建不会打断它；
+        // 新实例得接着显示进度，否则看起来就像「任务中断、要重来一遍」。
+        // working 是静态的，万一异常路径没复位，超过 60s 视为僵死，免得按钮永久锁住。
+        if (working && batchStartStamp > 0
+                && android.os.SystemClock.uptimeMillis() - batchStartStamp > 60000) {
+            finishWorking();
+        }
+        if (working) {
+            final String progress = batchProgressText;
+            getWindow().getDecorView().post(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (progress != null && count != null) {
+                    count.setText(progress);
+                }
+                startFreezeSpin();
+                render();
+            });
+        } else if (batchDoneStamp > createdStamp) {
+            // 上一轮刚跑完（或跑完的瞬间被重建）：补一次刷新，图标与计数别停在中间态
+            batchDoneStamp = 0;
+            getWindow().getDecorView().post(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    render();
+                }
+            });
+        }
+        // 搜索框关键字：重建后补回，TextWatcher 会自动重新过滤列表
+        if (uiRestoreQuery != null && !uiRestoreQuery.isEmpty() && search != null) {
+            final String wantQuery = uiRestoreQuery;
+            search.setText(wantQuery);
+            search.setSelection(wantQuery.length());
+        }
+        uiRestoreQuery = null;
+        // 长按操作单 / 多选批量单 / 各管理页：重建前是开着的就按原入口重开。
+        // 放在模式恢复之后——批量单要用刚恢复回来的多选集合。
+        if (uiRestoreSheet != null) {
+            final String wantSheet = uiRestoreSheet;
+            uiRestoreSheet = null;
+            getWindow().getDecorView().postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    reopenSheet(wantSheet);
+                }
+            }, 180);
         }
         // 切深浅色会重建 Activity（与 2.10.40 一致）：把还没选完的首次引导卡片按原来那一步恢复。
         if (modeOnboardingUiStep != 0 && !modeOnboardingShown) {
@@ -10031,13 +10183,89 @@ public class FreezeListActivity extends BaseActivity {
 
     // ---------------- 长按底部操作单 ----------------
 
+    /** 重建后按原入口重开弹层（key 取值见 {@link #openSheetKey}）。 */
+    private void reopenSheet(String key) {
+        if (key == null || key.isEmpty() || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (key.startsWith("app:")) {
+            final String pkg = key.substring(4);
+            for (Item it : items) {
+                if (pkg.equals(it.pkg)) {
+                    showAppSheet(it);
+                    return;
+                }
+            }
+            return;
+        }
+        switch (key) {
+            case "batch":
+                if (selectMode && !selectedPkgs.isEmpty()) {
+                    showBatchSheet();
+                }
+                break;
+            case "pair":
+                showPairManager();
+                break;
+            case "whitelist":
+                showWhitelistManager();
+                break;
+            case "hidden":
+                showHiddenManager();
+                break;
+            case "tomb":
+                showTombExemptManager();
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** 弹层关闭：不是重建引起的才清掉「当前开着的是哪个」，否则下次切深浅会凭空冒出来。 */
+    private void onSheetClosed(String key) {
+        if (isChangingConfigurations()) {
+            return;
+        }
+        if (key != null && key.equals(openSheetKey)) {
+            openSheetKey = null;
+        }
+    }
+
     /** 多选入口：长按菜单里点了「多选」→ sheet dismiss 后调用；进入多选态。 */
     private void enterSelectMode() {
         selectMode = true;
         selectedPkgs.clear();
-        toast("已进入多选模式：点图标选择，长按已选图标操作");
+        // 三行字要看清：直接用系统长档 3.5s（用户 2026-12-06：不要续期那种忽闪忽现）
+        JinToast.show(this, selectModeTip(), Toast.LENGTH_LONG);
         updateSelectHint();
         refreshSelectStrip();
+        // 底部冻结按钮换成「⋮」：点它直接开批量操作单（与移除模式的 ✓ 同一套覆盖按钮）
+        updateFabDone();
+    }
+
+    /**
+     * 多选提示：文案里的「⋮」用图标站位。
+     * 系统字体没有 U+22EE（会渲染成方框，2026-12-06 空态提示实测过），所以贴矢量图代替。
+     */
+    private CharSequence selectModeTip() {
+        String tip = "点击图标进行多选，\n长按任意图标对多选目标操作。\n或点击「⋮」进行操作。";
+        android.text.SpannableString ss = new android.text.SpannableString(tip);
+        int at = tip.indexOf('⋮');
+        if (at < 0) {
+            return tip;
+        }
+        Drawable d = androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_more_vert);
+        if (d == null) {
+            return tip.replace("⋮", "更多");
+        }
+        d = d.mutate();
+        int sz = Ui.dp(this, 14);
+        d.setBounds(0, 0, sz, sz);
+        // 用品牌蓝：跟着 toast 文字色（白）画的话，浅一点的面板/皮肤上会看不见
+        d.setTint(Ui.blue(this));
+        ss.setSpan(new android.text.style.ImageSpan(d, android.text.style.ImageSpan.ALIGN_BOTTOM),
+                at, at + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return ss;
     }
 
     /** 退出多选：清选中、移除圈、收起顶部图标条。 */
@@ -10049,6 +10277,7 @@ public class FreezeListActivity extends BaseActivity {
         }
         if (count != null && gridAdapter != null) updateCount(gridAdapter.shown());
         refreshSelectStrip();
+        updateFabDone();
     }
 
     /** 多选态下更新顶部提示文案（不显示数量，选中项用图标横排展示）。 */
@@ -10190,37 +10419,51 @@ public class FreezeListActivity extends BaseActivity {
         }
     }
 
-    /** 给 iconBox 加选中圈：主色描边 + 半透明主色底，外面再垫一圈白色描边，淡色与深色图标上都能看清。 */
+    /**
+     * 给 iconBox 加选中圈：主色环 + 外圈对比描边 + 很浅的主色底。
+     * 直接自绘（不用 LayerDrawable）：图层顺序、粗细、颜色都能控住，
+     * 深色模式下外圈用近黑而不是白——白图标 + 白圈会糊成一片，看起来就像没选中
+     * （用户 2026-12-06 反馈「白色图标看不见多选框」）。
+     */
     private void addSelectRing(Cell c) {
         if (c.iconBox == null) return;
         if (c.selectRing != null) return;
-        View ring = new View(this);
-        int strokePx = Math.max(2, (int) (3f * getResources().getDisplayMetrics().density));
-        int radius = Math.max(Ui.dp(this, 6), (int) (computedIconPx() * 0.18f));
-        int primary = Ui.primary(this);
+        final int strokePx = Math.max(2, Math.round(3f * getResources().getDisplayMetrics().density));
+        final float density = getResources().getDisplayMetrics().density;
+        final int radius = Math.max(Ui.dp(this, 6), (int) (computedIconPx() * 0.18f));
+        // 主色环必须用品牌蓝，不能用 Ui.primary：深色下 primary = 文字白，
+        // 白圈 + 白图标 = 完全看不见（用户 2026-12-06 反馈的根因就是这个）
+        final int innerColor = Ui.blue(this);
+        final int outerColor = Skin.night(this) ? 0xFF05080C : 0xFFFFFFFF;
+        View ring = new View(this) {
+            private final android.graphics.Paint paint =
+                    new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
 
-        // 内层：主色细环 + 很浅的主色底
-        android.graphics.drawable.GradientDrawable inner =
-                new android.graphics.drawable.GradientDrawable();
-        inner.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-        inner.setColor((primary & 0x00FFFFFF) | 0x33000000);
-        inner.setCornerRadius(radius);
-        inner.setStroke(strokePx, primary);
-
-        // 外层：白色描边垫底，比主色环宽 2dp，露出一圈白边；
-        // 解冻状态的应用图标是原色（经常偏黑），只有主色蓝环时几乎看不见。
-        android.graphics.drawable.GradientDrawable halo =
-                new android.graphics.drawable.GradientDrawable();
-        halo.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-        halo.setColor(0x00000000);
-        halo.setCornerRadius(radius);
-        halo.setStroke(strokePx + Math.max(2, (int) (2f * getResources().getDisplayMetrics().density)),
-                0xFFFFFFFF);
-
-        android.graphics.drawable.LayerDrawable layers =
-                new android.graphics.drawable.LayerDrawable(
-                        new android.graphics.drawable.Drawable[]{inner, halo});
-        ring.setBackground(layers);
+            @Override
+            protected void onDraw(android.graphics.Canvas canvas) {
+                float w = getWidth();
+                float h = getHeight();
+                if (w <= 0 || h <= 0) {
+                    return;
+                }
+                float outerW = strokePx + 2 * density;
+                float inset = outerW / 2f;
+                // 1) 极淡的主色底，给「已选中」一个面，而不是只有一圈线
+                paint.setStyle(android.graphics.Paint.Style.FILL);
+                paint.setColor((innerColor & 0x00FFFFFF) | 0x22000000);
+                canvas.drawRoundRect(inset, inset, w - inset, h - inset, radius, radius, paint);
+                // 2) 外圈对比色（深色近黑 / 浅色白）
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                paint.setStrokeWidth(outerW);
+                paint.setColor(outerColor);
+                canvas.drawRoundRect(inset, inset, w - inset, h - inset, radius, radius, paint);
+                // 3) 主色环压在对比圈正中
+                paint.setStrokeWidth(strokePx);
+                paint.setColor(innerColor);
+                canvas.drawRoundRect(inset, inset, w - inset, h - inset, radius, radius, paint);
+            }
+        };
+        ring.setContentDescription("已选中");
         ring.setClickable(false);
         ring.setFocusable(false);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
@@ -10228,6 +10471,7 @@ public class FreezeListActivity extends BaseActivity {
         // 加在最后一层：图标、角标都在它下面，圈完整可见
         c.iconBox.addView(ring, lp);
         c.selectRing = ring;
+        ring.invalidate();
     }
 
     private void removeSelectRing(Cell c) {
@@ -10258,11 +10502,19 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 长按不拖动松手：底部半屏操作单（冰箱式），拖动排序不进这里。 */
     private void showAppSheet(Item it) {
+        // 记下「现在开着的是这个应用的操作单」：切深浅重建后按包名重开
+        final String sheetKey = "app:" + it.pkg;
+        openSheetKey = sheetKey;
         // 选项框背景与宿主页同一档透明度：半屏取 panel_surface，全屏取 full_surface
         int sheetAlpha = panelMode
                 ? prefs().getInt(lk(KEY_SURFACE), SURFACE_SOLID)
                 : prefs().getInt(KEY_FULL_SURFACE, SURFACE_SOLID);
         AppActionSheet.show(this, it.label, it.icon, it.frozen && !it.hidden, srcMode(), sheetAlpha, new AppActionSheet.Actions() {
+            @Override
+            public void onSheetDismissed() {
+                onSheetClosed(sheetKey);
+            }
+
             @Override
             public void run() {
                 runApp(it);
@@ -10498,7 +10750,7 @@ public class FreezeListActivity extends BaseActivity {
         }
         final boolean fromSuspended = it.suspended;
         final String pkg = packagePart(it.pkg);
-        working = true;
+        beginWorking();
         startFreezeSpin();
         IO.execute(() -> {
             boolean ok;
@@ -10541,7 +10793,7 @@ public class FreezeListActivity extends BaseActivity {
             final boolean done = ok;
             main.post(() -> {
                 stopFreezeSpin();
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
@@ -10687,7 +10939,11 @@ public class FreezeListActivity extends BaseActivity {
         sheet.getBehavior().setState(com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED);
         sheet.setOnShowListener(d -> AppActionSheet.makeSheetTransparent(sheet));
         // 默认：弹窗收起即退出多选（点空白/返回键）
-        sheet.setOnDismissListener(d -> exitSelectMode());
+        openSheetKey = "batch";
+        sheet.setOnDismissListener(d -> {
+            onSheetClosed("batch");
+            exitSelectMode();
+        });
         sheet.show();
         AppActionSheet.makeSheetTransparent(sheet);
     }
@@ -10765,7 +11021,7 @@ public class FreezeListActivity extends BaseActivity {
             return;
         }
         final int targetCount = todo.size();
-        working = true;
+        beginWorking();
         exitSelectMode();
         final boolean dhizukuOnly = DhizukuGate.only(this);
         toast((dhizukuOnly ? "正在暂停 " : "正在冻结 ") + targetCount + " 个应用…");
@@ -10849,7 +11105,7 @@ public class FreezeListActivity extends BaseActivity {
             final int doneN = done;
             final List<String> failsFinal = fails;
             main.post(() -> {
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) return;
                 reload();
                 if (failsFinal.isEmpty()) {
@@ -10912,7 +11168,7 @@ public class FreezeListActivity extends BaseActivity {
             return;
         }
         final int targetCount = frozen.size();
-        working = true;
+        beginWorking();
         exitSelectMode();
         toast("正在解冻 " + targetCount + " 个应用…");
         IO.execute(() -> {
@@ -10966,7 +11222,7 @@ public class FreezeListActivity extends BaseActivity {
                 execPmScript(script.toString(), Math.max(30, 10 + frozen.size() * 5));
             }
             main.post(() -> {
-                working = false;
+                finishWorking();
                 reload();
                 toast(unfreezeDoneWord() + " " + effective + " 个应用");
             });
@@ -11492,7 +11748,7 @@ public class FreezeListActivity extends BaseActivity {
         if (working) {
             return;
         }
-        working = true;
+        beginWorking();
         startFreezeSpin();
         // 隐藏前是否本来就被冻结：本来没冻结的，隐藏后要保持「只隐藏、不冻结」
         // （隐藏项自身的 frozen 是显示用的合成值，不能拿来判断）
@@ -11517,7 +11773,7 @@ public class FreezeListActivity extends BaseActivity {
             final boolean ok = r.ok;
             main.post(() -> {
                 stopFreezeSpin();
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
@@ -11545,13 +11801,13 @@ public class FreezeListActivity extends BaseActivity {
         if (working) {
             return;
         }
-        working = true;
+        beginWorking();
         IO.execute(() -> {
             HideSupport.Result r = HideSupport.unhide(this, packagePart(it.pkg), it.userId);
             recordHideOp(r, it.pkg, false);
             final boolean ok = r.ok;
             main.post(() -> {
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
@@ -11585,7 +11841,7 @@ public class FreezeListActivity extends BaseActivity {
         }
         final String subKey = subOf(it.pkg);
         final String pkg = packagePart(it.pkg);
-        working = true;
+        beginWorking();
         JinApp.OPEN.execute(() -> {
             // 只为打开临时取消系统隐藏位，保留「用户想隐藏」的账本：列表仍显示 ×，
             // 之后点一键冻结会恢复隐藏，而不是改成冻结
@@ -11622,7 +11878,7 @@ public class FreezeListActivity extends BaseActivity {
             final boolean done = r.ok;
             final boolean launched = started;
             main.post(() -> {
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
@@ -11710,7 +11966,7 @@ public class FreezeListActivity extends BaseActivity {
             }
             return;
         }
-        working = true;
+        beginWorking();
         final int runningN = notRunning;
         if (hide) {
             startFreezeSpin();
@@ -11720,6 +11976,7 @@ public class FreezeListActivity extends BaseActivity {
         render();
         if (count != null) {
             count.setText((hide ? "正在隐藏 " : "正在取消隐藏 ") + todo.size() + " 个应用…");
+            batchProgressText = count.getText().toString();
         }
         IO.execute(() -> {
             int done = 0;
@@ -11782,7 +12039,7 @@ public class FreezeListActivity extends BaseActivity {
             final String errorN = firstError;
             main.post(() -> {
                 stopFreezeSpin();
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     if (after != null) {
                         after.run();
@@ -11891,7 +12148,7 @@ public class FreezeListActivity extends BaseActivity {
             toast("「" + it.label + "」已经是冻结状态");
             return;
         }
-        working = true;
+        beginWorking();
         startFreezeSpin();
         IO.execute(() -> {
             // 系统真值兜底：列表标记可能是旧的，隐藏项一律不冻结
@@ -11899,7 +12156,7 @@ public class FreezeListActivity extends BaseActivity {
                     packagePart(it.pkg), it.userId))) {
                 main.post(() -> {
                     stopFreezeSpin();
-                    working = false;
+                    finishWorking();
                     if (isFinishing() || isDestroyed()) {
                         return;
                     }
@@ -11966,7 +12223,7 @@ public class FreezeListActivity extends BaseActivity {
             final boolean blockedFinal = blocked;
             main.post(() -> {
                 stopFreezeSpin();
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
@@ -12010,13 +12267,13 @@ public class FreezeListActivity extends BaseActivity {
             return;
         }
         final boolean wasSuspended = it.suspended;
-        working = true;
+        beginWorking();
         IO.execute(() -> {
             // 系统真值兜底：隐藏项不参与解冻，避免把「隐藏」变成「冻结/解冻」来回改状态
             if (Boolean.TRUE.equals(HideSupport.hiddenOne(this,
                     packagePart(it.pkg), it.userId))) {
                 main.post(() -> {
-                    working = false;
+                    finishWorking();
                     if (isFinishing() || isDestroyed()) {
                         return;
                     }
@@ -12039,7 +12296,7 @@ public class FreezeListActivity extends BaseActivity {
                 ok = applied(it.pkg, false, r);
             }
             main.post(() -> {
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
@@ -12364,7 +12621,7 @@ public class FreezeListActivity extends BaseActivity {
         if (candidates.isEmpty()) {
             return;
         }
-        working = true;
+        beginWorking();
         // 先把总数算好再开跑，弹窗里实时显示「已完成/总数」，用户能看到还要转多少
         final MigrateProgress progress = showMigrateProgress(
                 "切换为暂停模式", candidates.size());
@@ -12417,7 +12674,7 @@ public class FreezeListActivity extends BaseActivity {
                 }
             }
             main.post(() -> {
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     dismissMigrateProgress(progress);
                     return;
@@ -12456,7 +12713,7 @@ public class FreezeListActivity extends BaseActivity {
         if (pool.isEmpty()) {
             return;
         }
-        working = true;
+        beginWorking();
         IO.execute(() -> {
             Set<String> suspended = SuspendSupport.suspendedAmong(pool);
             if (only != null) {
@@ -12464,7 +12721,7 @@ public class FreezeListActivity extends BaseActivity {
             }
             if (suspended.isEmpty()) {
                 main.post(() -> {
-                    working = false;
+                    finishWorking();
                     if (isFinishing() || isDestroyed()) {
                         return;
                     }
@@ -12521,7 +12778,7 @@ public class FreezeListActivity extends BaseActivity {
             final int okCount = ok.size();
             final int failed = failedPkgs.size();
             main.post(() -> {
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     dismissMigrateProgress(progRef[0]);
                     return;
@@ -12673,7 +12930,7 @@ public class FreezeListActivity extends BaseActivity {
             render();
             return;
         }
-        working = true;
+        beginWorking();
         render();
         IO.execute(() -> {
             boolean ok;
@@ -12690,7 +12947,7 @@ public class FreezeListActivity extends BaseActivity {
             final boolean done = ok;
             final String why = reason;
             main.post(() -> {
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
@@ -12954,6 +13211,15 @@ public class FreezeListActivity extends BaseActivity {
             return;
         }
         moveDoneFab.setOnClickListener(v -> {
+            if (selectMode) {
+                // 多选态：这个「⋮」就是批量操作的入口
+                if (selectedPkgs.isEmpty()) {
+                    toast("先点图标选择要操作的应用");
+                } else {
+                    showBatchSheet();
+                }
+                return;
+            }
             if (editMode) {
                 setEditMode(false);
             } else if (moveMode) {
@@ -12969,10 +13235,16 @@ public class FreezeListActivity extends BaseActivity {
         if (moveDoneFab == null) {
             return;
         }
-        boolean show = moveMode || editMode || (panelMode && quickRemove);
+        boolean show = moveMode || editMode || (panelMode && quickRemove) || selectMode;
         moveDoneFab.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) {
-            moveDoneFab.setContentDescription(editMode ? "完成移除" : "完成移动图标");
+            // 多选态显示「⋮」（点开批量操作单），其余模式仍是「完成」勾选
+            if (moveDoneFab instanceof ImageButton) {
+                ((ImageButton) moveDoneFab).setImageResource(selectMode
+                        ? R.drawable.ic_more_vert_badge : R.drawable.ic_check_badge);
+            }
+            moveDoneFab.setContentDescription(selectMode ? "多选操作"
+                    : editMode ? "完成移除" : "完成移动图标");
             moveDoneFab.post(this::positionMoveDoneFab);
             if (fabGroup != null) {
                 fabGroup.post(this::positionMoveDoneFab);
@@ -13148,12 +13420,13 @@ public class FreezeListActivity extends BaseActivity {
             settingsReopenScrollY = settingsScrollView == null
                     ? 0 : settingsScrollView.getScrollY();
         }
-        // 切深浅色会把 Activity 整个重建：快面板是 Dialog，不跟着恢复就会直接消失
+        // 切深浅色会把 Activity 整个重建：快面板是 Dialog，不跟着恢复就会直接消失。
+        // 展开态直接用交互时记录的真实状态（quickPanelExpandedNow）；
+        // 之前按窗口高度猜，窗口高度含 12dp 阴影内边距，未展开时也一定大于内容高度，
+        // 导致未展开的快面板重开成展开态（用户 2026-12-06 二次反馈）
         if (isChangingConfigurations() && quickPanelDialog != null) {
             quickPanelReopenPending = true;
-            quickPanelReopenExpanded = layoutExpanded || quickPanelDialog.getWindow() != null
-                    && quickPanelDialog.getWindow().getAttributes().height
-                    > openDialogHeightPx();
+            quickPanelReopenExpanded = quickPanelExpandedNow;
         }
         // 独立弹窗（关于凚 / 更新日志 / 致谢 / 备份 / 恢复）同样是 Dialog：记下入口，
         // 重建完按原来的卡片重开，否则切换深浅就是「弹窗直接消失」
@@ -13163,6 +13436,31 @@ public class FreezeListActivity extends BaseActivity {
         if (!isChangingConfigurations()) {
             infoDialogReopenKey = null;
         }
+        // 切深浅色重建时把「页面级临时状态」记下来，重建完在 onResume 里恢复：
+        // 多选态（含已选应用）、移除模式、搜索词——这些都不是落盘状态，不记就直接消失。
+        if (isChangingConfigurations()) {
+            uiRestoreSelectMode = selectMode;
+            uiRestoreSelectPkgs = selectMode ? new ArrayList<>(selectedPkgs) : null;
+            uiRestoreEditMode = editMode;
+            uiRestoreEditUnfreeze = editUnfreeze;
+            uiRestoreMoveMode = moveMode;
+            uiRestoreQuery = search == null ? null : search.getText().toString();
+        } else {
+            uiRestoreSelectMode = false;
+            uiRestoreSelectPkgs = null;
+            uiRestoreEditMode = false;
+            uiRestoreEditUnfreeze = false;
+            uiRestoreMoveMode = false;
+            uiRestoreQuery = null;
+        }
+        // 长按操作单 / 多选批量单 / 各管理页同样是 Dialog / BottomSheet：记下当前开的是哪个，
+        // 重建完在 onResume 里按原入口重开（用户 2026-12-06 要求「切深浅别把这些吞掉」）
+        if (isChangingConfigurations()) {
+            uiRestoreSheet = openSheetKey;
+        } else {
+            uiRestoreSheet = null;
+        }
+        openSheetKey = null;
         infoDialog = null;
         infoDialogKey = null;
         // 首次引导：配置重建保留静态步骤，正常退出则清掉，避免下次启动残留
@@ -16284,6 +16582,33 @@ public class FreezeListActivity extends BaseActivity {
         wps.addView(collapsibleHead(wpTitle, wpBody, KEY_SETTINGS_WALLPAPER_COLLAPSED,
                 null, null, R.drawable.ic_qp_wallpaper, "自定义背景与模糊强度"));
         wps.addView(wpBody);
+        // 主题模式：跟随系统 / 浅色模式 / 深色模式，放在「主题皮肤」上面
+        final TextView themeModeState = new TextView(this);
+        themeModeState.setTextSize(12);
+        themeModeState.setTextColor(getColor(R.color.text_secondary));
+        themeModeState.setGravity(Gravity.END);
+        themeModeState.setText(ThemeMode.name(this));
+        LinearLayout themeModeRow = new LinearLayout(this);
+        themeModeRow.setOrientation(LinearLayout.HORIZONTAL);
+        themeModeRow.setGravity(Gravity.CENTER_VERTICAL);
+        themeModeRow.setPadding(Ui.dp(this, 42), Ui.dp(this, 9), 0, Ui.dp(this, 9));
+        themeModeRow.setTag("ok_raw");
+        themeModeRow.setClickable(true);
+        TextView themeModeLabel = new TextView(this);
+        themeModeLabel.setText("主题模式");
+        themeModeLabel.setTextSize(12);
+        themeModeLabel.setTextColor(getColor(R.color.text_secondary));
+        themeModeRow.addView(themeModeLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        themeModeRow.addView(themeModeState, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        themeModeRow.setOnClickListener(v -> showRadioChoiceDialog("主题模式",
+                ThemeMode.NAMES, null, ThemeMode.get(this), (d, which) -> {
+                    d.dismiss();
+                    ThemeMode.set(FreezeListActivity.this, which);
+                    themeModeState.setText(ThemeMode.NAMES[which]);
+                }));
+        wpBody.addView(themeModeRow);
         // 主题皮肤：默认（静止浅灰白底）/ 流光（渐变 + 缓慢漂移的色光）/ 经典（纯色或自定义壁纸）
         final TextView skinState = new TextView(this);
         skinStateView = skinState;
@@ -18760,7 +19085,9 @@ public class FreezeListActivity extends BaseActivity {
             // 等本页完成关闭后，再回到作为上一页的快面板
             main.post(this::showQuickPanel);
         });
+        openSheetKey = "pair";
         dialog.setOnDismissListener(d -> {
+            onSheetClosed("pair");
             if (pairManagerDialog == dialog) {
                 pairManagerDialog = null;
             }
@@ -20538,6 +20865,23 @@ public class FreezeListActivity extends BaseActivity {
     }
 
     /** 快面板：常用设置与入口的集中弹窗，条目由用户在「＋」里挑选并排序。 */
+    /**
+     * 快面板展开栏分割线颜色（保留用户认可的这版浅色线）：
+     * 玻璃家族（默认 / 深空灰 / 柔光四款）取当前皮肤的面板描边色，
+     * 光晕取自己的细边色；其余皮肤沿用 divider。
+     */
+    private int quickPanelDividerColor() {
+        boolean night = Skin.night(this);
+        int family = Skin.glassFamily(this);
+        if (family >= 0) {
+            return GlassPalettes.paneStroke(family, night);
+        }
+        if (Skin.liquidGlass(this)) {
+            return LiquidGlassBg.strokeTop(night);
+        }
+        return getColor(R.color.divider);
+    }
+
     private void showQuickPanel() {
         showQuickPanel(false);
     }
@@ -20547,6 +20891,8 @@ public class FreezeListActivity extends BaseActivity {
         if (isFinishing() || quickPanelDialog != null) {
             return;
         }
+        // 新开的面板一律从未展开起步（长按入口的那次展开会在下面真实点一次箭头）
+        quickPanelExpandedNow = false;
         // 全屏快面板是从列表调起的浮层：设置页还开着就先关掉，
         // 否则快面板和「白名单/关联应用」来回切时，自动隐藏逻辑会把设置页重新弹出来
         if (!panelMode) {
@@ -20580,17 +20926,31 @@ public class FreezeListActivity extends BaseActivity {
         final android.widget.ImageButton addBtn = quickPanelIconBtn(R.drawable.ic_add, "添加");
         final android.widget.ImageButton removeBtn = quickPanelIconBtn(R.drawable.ic_minus, "移除");
         final android.widget.ImageButton sortBtn = quickPanelIconBtn(R.drawable.ic_drag_handle, "排序");
-        final android.widget.ImageButton doneBtn = quickPanelIconBtn(R.drawable.ic_check_badge, "完成排序");
-        final android.widget.ImageButton cancelBtn = quickPanelIconBtn(R.drawable.ic_cross_badge, "取消排序");
+        final android.widget.ImageButton moreBtn = quickPanelIconBtn(R.drawable.ic_more_vert, "展开操作");
+        // 「⋮」比旁边图标小一档
+        moreBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                Ui.dp(this, 18), Ui.dp(this, 18)));
+        final android.widget.ImageButton doneBtn = quickPanelIconBtn(R.drawable.ic_check_badge, "完成");
+        final android.widget.ImageButton cancelBtn = quickPanelIconBtn(R.drawable.ic_cross_badge, "取消");
         doneBtn.setVisibility(View.GONE);
         cancelBtn.setVisibility(View.GONE);
-        // 右上角顺序：排序、减号、加号
+        // 右上角默认只有「⋮」：点它后在左边展开 / 收起 排序、减号、加号三个标识（无文字）
+        addBtn.setVisibility(View.GONE);
+        removeBtn.setVisibility(View.GONE);
+        sortBtn.setVisibility(View.GONE);
         top.addView(sortBtn);
         top.addView(removeBtn);
         top.addView(addBtn);
+        top.addView(moreBtn);
         top.addView(doneBtn);
         top.addView(cancelBtn);
-        root.addView(top);
+        // 标题行固定高度 + 下边距：
+        // 1) 右上角图标显隐（⋮ / 排序移除加号 / 打勾 X）不再改变行高，点 ⋮ 时面板不会整体抖一下；
+        // 2) 标题与第一条目之间留出呼吸空间（用户反馈贴得太近）
+        LinearLayout.LayoutParams topLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 28));
+        topLp.bottomMargin = Ui.dp(this, 6);
+        root.addView(top, topLp);
 
         quickPanelContent = new LinearLayout(this);
         quickPanelContent.setOrientation(LinearLayout.VERTICAL);
@@ -20676,8 +21036,9 @@ public class FreezeListActivity extends BaseActivity {
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+        // 展开栏分割线：维持用户认可的浅色线，宽度保持内容宽度，不做两端连线处理。
         View qpDivider = new View(this);
-        qpDivider.setBackgroundColor(getColor(R.color.divider));
+        qpDivider.setBackgroundColor(quickPanelDividerColor());
         root.addView(qpDivider, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 0.5f))));
         LinearLayout qpToggleRow = new LinearLayout(this);
@@ -20705,22 +21066,40 @@ public class FreezeListActivity extends BaseActivity {
             sv.setClipChildren(true);
             sv.setClipToPadding(true);
             sv.setTranslationZ(0f);
-            addBtn.setVisibility(View.VISIBLE);
-            removeBtn.setVisibility(View.VISIBLE);
-            sortBtn.setVisibility(View.VISIBLE);
+            moreBtn.setVisibility(View.VISIBLE);
             doneBtn.setVisibility(View.GONE);
             cancelBtn.setVisibility(View.GONE);
         };
-        addBtn.setOnClickListener(v -> showQuickPanelAddPicker());
-        removeBtn.setOnClickListener(v -> {
-            quickPanelRemoveMode = !quickPanelRemoveMode;
+        // 「⋮」左边展开的三个标识：行为与原来右上角三个按钮逐一对应。
+        // 移除模式与排序模式同一套右上角标识：收起图标行，显示打勾 / X。
+        final Runnable collapseTools = () -> {
+            addBtn.setVisibility(View.GONE);
+            removeBtn.setVisibility(View.GONE);
+            sortBtn.setVisibility(View.GONE);
+        };
+        final Runnable exitRemoveMode = () -> {
+            quickPanelRemoveMode = false;
+            moreBtn.setVisibility(View.VISIBLE);
+            doneBtn.setVisibility(View.GONE);
+            cancelBtn.setVisibility(View.GONE);
+        };
+        final Runnable toggleRemoveMode = () -> {
             if (quickPanelRemoveMode) {
-                exitSort.run();
+                exitRemoveMode.run();
+                rebuildQuickPanelContent();
+                return;
             }
+            // 从排序模式直接进移除：先退出排序（恢复裁切 / 滚动层级）
+            exitSort.run();
+            quickPanelRemoveMode = true;
+            moreBtn.setVisibility(View.GONE);
+            doneBtn.setVisibility(View.VISIBLE);
+            cancelBtn.setVisibility(View.VISIBLE);
+            doneBtn.setContentDescription("完成移除");
+            cancelBtn.setContentDescription("取消移除");
             rebuildQuickPanelContent();
-        });
-        // 点排序直接在面板里调节：右上角换成打勾 / X；打勾保留顺序，X 还原进入前的顺序
-        sortBtn.setOnClickListener(v -> {
+        };
+        final Runnable enterSortMode = () -> {
             if (quickPanelSortMode) {
                 return;
             }
@@ -20732,19 +21111,52 @@ public class FreezeListActivity extends BaseActivity {
             sv.setClipChildren(false);
             sv.setClipToPadding(false);
             sv.setTranslationZ(Ui.dp(this, 4));
-            addBtn.setVisibility(View.GONE);
-            removeBtn.setVisibility(View.GONE);
-            sortBtn.setVisibility(View.GONE);
+            moreBtn.setVisibility(View.GONE);
             doneBtn.setVisibility(View.VISIBLE);
             cancelBtn.setVisibility(View.VISIBLE);
+            doneBtn.setContentDescription("完成排序");
+            cancelBtn.setContentDescription("取消排序");
             rebuildQuickPanelContent();
+        };
+        // 点「⋮」切换左边三个标识的展开 / 收起；点任一标识执行动作并收起图标行
+        moreBtn.setOnClickListener(v -> {
+            if (addBtn.getVisibility() == View.VISIBLE) {
+                collapseTools.run();
+            } else {
+                addBtn.setVisibility(View.VISIBLE);
+                removeBtn.setVisibility(View.VISIBLE);
+                sortBtn.setVisibility(View.VISIBLE);
+            }
+        });
+        addBtn.setOnClickListener(v -> {
+            collapseTools.run();
+            showQuickPanelAddPicker();
+        });
+        removeBtn.setOnClickListener(v -> {
+            collapseTools.run();
+            toggleRemoveMode.run();
+        });
+        sortBtn.setOnClickListener(v -> {
+            collapseTools.run();
+            enterSortMode.run();
         });
         doneBtn.setOnClickListener(v -> {
+            if (quickPanelRemoveMode) {
+                exitRemoveMode.run();
+                rebuildQuickPanelContent();
+                return;
+            }
             quickPanelSortSnapshot = null;
             exitSort.run();
             rebuildQuickPanelContent();
         });
         cancelBtn.setOnClickListener(v -> {
+            if (quickPanelRemoveMode) {
+                // 移除不可撤销（已删的条目保持移除）：X 同样只是退出移除模式
+                exitRemoveMode.run();
+                rebuildQuickPanelContent();
+                return;
+            }
             if (quickPanelSortSnapshot != null) {
                 saveQuickPanelItems(quickPanelSortSnapshot);
                 quickPanelSortSnapshot = null;
@@ -20845,6 +21257,7 @@ public class FreezeListActivity extends BaseActivity {
         });
         qpToggleRow.setOnClickListener(v -> {
             qpExpanded[0] = !qpExpanded[0];
+            quickPanelExpandedNow = qpExpanded[0];
             qpSizeToggle.setImageResource(qpExpanded[0]
                     ? R.drawable.ic_chevron_up : R.drawable.ic_chevron_down);
             qpRowHidden[0] = false;
@@ -20915,28 +21328,44 @@ public class FreezeListActivity extends BaseActivity {
         if (quickPanelContent == null) {
             return;
         }
-        quickPanelContent.removeAllViews();
         List<String> items = quickPanelItems();
         if (items.isEmpty()) {
+            // 已经是空态就不再重建：切「移除 / 排序」并不改变空态内容，
+            // 反复重建会让「面板为空」先按顶对齐画一帧、再落回居中（用户看到闪一下）
+            if (quickPanelContent.getChildCount() == 1
+                    && "qp_empty".equals(quickPanelContent.getChildAt(0).getTag())) {
+                applySettingsFontScale(quickPanelRootView, settingsFontPct());
+                return;
+            }
+            quickPanelContent.removeAllViews();
             // 空态与「冻结名单为空」同一套：图标 + 标题 + 提示语 + 添加入口
             final View empty = quickPanelEmptyView();
+            empty.setTag("qp_empty");
             quickPanelContent.addView(empty, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             // 内容撑满滚动视口，让这一屏提示垂直居中（撑满后不会被裁：内容本身不超出视口）
-            quickPanelContent.post(() -> {
-                if (quickPanelScroll == null || empty.getParent() == null) {
-                    return;
-                }
-                int h = quickPanelScroll.getHeight();
+            // 视口高度已知就当场设好，不等下一帧，避免空态先贴顶再居中
+            if (quickPanelScroll != null && quickPanelScroll.getHeight() > 0) {
                 ViewGroup.LayoutParams lp = empty.getLayoutParams();
-                if (h > 0 && lp.height != h) {
-                    lp.height = h;
-                    empty.setLayoutParams(lp);
-                }
-            });
+                lp.height = quickPanelScroll.getHeight();
+                empty.setLayoutParams(lp);
+            } else {
+                quickPanelContent.post(() -> {
+                    if (quickPanelScroll == null || empty.getParent() == null) {
+                        return;
+                    }
+                    int h = quickPanelScroll.getHeight();
+                    ViewGroup.LayoutParams lp = empty.getLayoutParams();
+                    if (h > 0 && lp.height != h) {
+                        lp.height = h;
+                        empty.setLayoutParams(lp);
+                    }
+                });
+            }
             applySettingsFontScale(quickPanelRootView, settingsFontPct());
             return;
         }
+        quickPanelContent.removeAllViews();
         for (String id : items) {
             quickPanelContent.addView(quickPanelRow(id));
         }
@@ -20966,7 +21395,7 @@ public class FreezeListActivity extends BaseActivity {
         titleLp.topMargin = Ui.dp(this, 10);
         box.addView(title, titleLp);
 
-        TextView hint = Ui.text(this, "点击右上角＋添加面板", 12, Ui.TEXT_SECONDARY, false);
+        TextView hint = Ui.text(this, "点击右上角的更多标识添加面板", 12, Ui.TEXT_SECONDARY, false);
         hint.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -21020,53 +21449,132 @@ public class FreezeListActivity extends BaseActivity {
             return wrap;
         }
         if (quickPanelSortMode) {
-            // 排序模式：长按该行后上下拖动，松手按跨越的行数换位并保存
+            // 排序模式：条目右侧加排序手柄，按住手柄上下拖动、其余行实时让位，松手按最终顺序保存
+            final ImageView handle = new ImageView(this);
+            handle.setImageResource(R.drawable.ic_drag_handle);
+            handle.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            handle.setImageTintList(ColorStateList.valueOf(getColor(R.color.text_secondary)));
+            handle.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6));
+            handle.setContentDescription("排序手柄");
+            // 高度跟着普通行收着点，进入排序模式时条目间距不会明显变大，同时保留 40dp 宽的好按区域
+            row.addView(handle, new LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 32)));
+
             final boolean[] dragging = {false};
             final float[] downRawY = {0f};
-            row.setOnLongClickListener(v -> {
+            final int[] fromIndex = {0};
+            final int[] curIndex = {0};
+            final ColorStateList handleTintNormal =
+                    ColorStateList.valueOf(getColor(R.color.text_secondary));
+            final ColorStateList handleTintActive =
+                    ColorStateList.valueOf(getColor(R.color.blue));
+            // 拖起反馈：整行浮起 + 手柄变蓝 + 震动（与设置页标签排序同一套手感）
+            final Runnable[] armDrag = new Runnable[1];
+            armDrag[0] = () -> {
+                if (dragging[0]) {
+                    return;
+                }
                 dragging[0] = true;
-                // 拖起后置于其它行之上，向上拖也不会被后面的兄弟行盖住
+                fromIndex[0] = Math.max(0, quickPanelContent.indexOfChild(wrap));
+                curIndex[0] = fromIndex[0];
                 wrap.setTranslationZ(Ui.dp(this, 6));
-                v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS,
+                handle.setImageTintList(handleTintActive);
+                handle.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.LONG_PRESS,
                         android.view.HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
-                return true;
-            });
-            row.setOnTouchListener((v, e) -> {
+            };
+            handle.setOnTouchListener((v, e) -> {
                 switch (e.getActionMasked()) {
                     case android.view.MotionEvent.ACTION_DOWN:
                         downRawY[0] = e.getRawY();
                         dragging[0] = false;
-                        return false;
-                    case android.view.MotionEvent.ACTION_MOVE: {
-                        if (!dragging[0]) {
-                            return false;
+                        // 按住手柄时别让外层 ScrollView 抢走滑动，否则拖动会变成滚面板
+                        ViewParent vpHold = handle.getParent();
+                        while (vpHold != null) {
+                            vpHold.requestDisallowInterceptTouchEvent(true);
+                            if (vpHold == quickPanelScroll) {
+                                break;
+                            }
+                            vpHold = vpHold.getParent();
                         }
-                        wrap.setTranslationY(e.getRawY() - downRawY[0]);
+                        // 按住不动 180ms 也立刻进入拖动，不等第一个 MOVE
+                        handle.postDelayed(armDrag[0], 180);
+                        return true;
+                    case android.view.MotionEvent.ACTION_MOVE: {
+                        if (!dragging[0]
+                                && Math.abs(e.getRawY() - downRawY[0]) > Ui.dp(this, 6)) {
+                            // 按住直接拖：不等计时器，立刻进入拖动
+                            handle.removeCallbacks(armDrag[0]);
+                            armDrag[0].run();
+                        }
+                        if (!dragging[0]) {
+                            return true;
+                        }
+                        float dy = e.getRawY() - downRawY[0];
+                        int rowH = Math.max(1, wrap.getHeight());
+                        int count = quickPanelContent.getChildCount();
+                        int from = quickPanelContent.indexOfChild(wrap);
+                        if (from < 0) {
+                            return true;
+                        }
+                        // 实时换位：被拖行越过相邻行中线，夹在中间的行立刻各让一格
+                        int to = clampInt(from + Math.round(dy / rowH), 0, count - 1);
+                        if (to != curIndex[0]) {
+                            curIndex[0] = to;
+                            for (int i = 0; i < count; i++) {
+                                View child = quickPanelContent.getChildAt(i);
+                                float off = 0f;
+                                if (i != from) {
+                                    if (to > from && i > from && i <= to) {
+                                        off = -rowH;
+                                    } else if (to < from && i >= to && i < from) {
+                                        off = rowH;
+                                    }
+                                }
+                                if (child.getTranslationY() != off) {
+                                    child.setTranslationY(off);
+                                }
+                            }
+                        }
+                        wrap.setTranslationY(dy);
                         return true;
                     }
                     case android.view.MotionEvent.ACTION_UP:
                     case android.view.MotionEvent.ACTION_CANCEL: {
+                        handle.removeCallbacks(armDrag[0]);
+                        ViewParent vpUp = handle.getParent();
+                        while (vpUp != null) {
+                            vpUp.requestDisallowInterceptTouchEvent(false);
+                            if (vpUp == quickPanelScroll) {
+                                break;
+                            }
+                            vpUp = vpUp.getParent();
+                        }
                         if (!dragging[0]) {
                             return false;
                         }
                         dragging[0] = false;
-                        float dy = e.getRawY() - downRawY[0];
+                        // 清掉所有行的让位位移与被拖行的跟手位移
+                        for (int i = 0; i < quickPanelContent.getChildCount(); i++) {
+                            quickPanelContent.getChildAt(i).setTranslationY(0f);
+                        }
                         wrap.setTranslationY(0f);
                         wrap.setTranslationZ(0f);
-                        int rowH = Math.max(1, wrap.getHeight());
-                        int steps = Math.round(dy / rowH);
-                        if (steps != 0) {
-                            List<String> list = quickPanelItems();
-                            int from = list.indexOf(id);
-                            // 拖过首/尾就吸到第一/最后一项，不因越界被丢掉
-                            int to = clampInt(from + steps, 0, Math.max(0, list.size() - 1));
-                            if (from >= 0 && to != from) {
-                                list.remove(from);
-                                list.add(to, id);
-                                saveQuickPanelItems(list);
+                        handle.setImageTintList(handleTintNormal);
+                        // 手势结束后再改数据：不能在触摸回调里直接重建当前按住的视图
+                        final int from = fromIndex[0];
+                        final int to = curIndex[0];
+                        handle.post(() -> {
+                            if (from != to) {
+                                List<String> list = quickPanelItems();
+                                if (from < list.size()) {
+                                    // 拖过首/尾就吸到第一/最后一项，不因越界被丢掉
+                                    int dest = clampInt(to, 0, Math.max(0, list.size() - 1));
+                                    list.add(dest, list.remove(from));
+                                    saveQuickPanelItems(list);
+                                }
                             }
-                        }
-                        rebuildQuickPanelContent();
+                            rebuildQuickPanelContent();
+                        });
                         return true;
                     }
                     default:
@@ -21717,7 +22225,9 @@ public class FreezeListActivity extends BaseActivity {
             hiddenManagerFromQuickPanel = false;
             main.post(this::showQuickPanel);
         });
+        openSheetKey = "hidden";
         dialog.setOnDismissListener(d -> {
+            onSheetClosed("hidden");
             if (hiddenManagerDialog == dialog) {
                 hiddenManagerDialog = null;
             }
@@ -21859,6 +22369,12 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 「＋」选择器：勾选只是暂存，点「确定」才写入；「取消」不做任何操作。 */
     private void showQuickPanelAddPicker() {
+        // 添加选择器与快面板占同一片区域（顶边同沿），叠着会完全盖住面板（用户反馈
+        // 「快面板和添加的项目太靠近」）：打开选择器前先收起快面板，关闭后按未展开态重开
+        final boolean qpWasShowing = quickPanelDialog != null;
+        if (qpWasShowing) {
+            quickPanelDialog.dismiss();
+        }
         // 以落盘顺序为基准（含当前形态不显示的条目，避免确定时被裁掉）
         final List<String> current = rawQuickPanelItems();
         final Set<String> checked = new LinkedHashSet<>(current);
@@ -21940,9 +22456,16 @@ public class FreezeListActivity extends BaseActivity {
                         }
                     }
                     saveQuickPanelItems(result);
-                    rebuildQuickPanelContent();
                 })
                 .create();
+        // 快面板收起过（打开选择器前）就按未展开态重开：无论确定还是取消
+        if (qpWasShowing) {
+            dialog.setOnDismissListener(d -> {
+                if (quickPanelDialog == null && !isFinishing() && !isDestroyed()) {
+                    showQuickPanel();
+                }
+            });
+        }
         dialog.show();
         Ui.roundAlertDialog(dialog);
         applySettingsAlignment(dialog);
@@ -22211,7 +22734,9 @@ public class FreezeListActivity extends BaseActivity {
             // 等本页完成关闭后，再回到作为上一页的快面板
             main.post(this::showQuickPanel);
         });
+        openSheetKey = "whitelist";
         dialog.setOnDismissListener(d -> {
+            onSheetClosed("whitelist");
             if (whitelistManagerDialog == dialog) {
                 whitelistManagerDialog = null;
             }
@@ -22497,7 +23022,9 @@ public class FreezeListActivity extends BaseActivity {
             tombExemptFromQuickPanel = false;
             main.post(this::showQuickPanel);
         });
+        openSheetKey = "tomb";
         dialog.setOnDismissListener(d -> {
+            onSheetClosed("tomb");
             if (tombExemptManagerDialog == dialog) {
                 tombExemptManagerDialog = null;
                 tombExemptManagerRefresh = null;
@@ -22802,7 +23329,7 @@ public class FreezeListActivity extends BaseActivity {
                     if (working) {
                         return;
                     }
-                    working = true;
+                    beginWorking();
                     final boolean wasFrozen = it.frozen && !it.hidden;
                     IO.execute(() -> {
                         HideSupport.Result r = HideSupport.hide(this, packagePart(it.pkg), it.userId);
@@ -22820,7 +23347,7 @@ public class FreezeListActivity extends BaseActivity {
                         final boolean ok = r.ok;
                         final String msg = r.message;
                         main.post(() -> {
-                            working = false;
+                            finishWorking();
                             if (isFinishing() || isDestroyed()) {
                                 return;
                             }
@@ -28692,7 +29219,7 @@ public class FreezeListActivity extends BaseActivity {
             restoreChannelAfterBatch();
             return;
         }
-        working = true;
+        beginWorking();
         // 一键解冻同样保持当前顺序，解冻完成后图标不在列表里跳动
         if (!freeze) {
             keepOrderBeforeUnfreeze();
@@ -28710,6 +29237,7 @@ public class FreezeListActivity extends BaseActivity {
                         : ((keepLauncherIcon || pauseWord || dhizukuOnly) ? "正在取消暂停 " : "正在解冻 "))
                         + targets.size() + " 个应用…");
             }
+            batchProgressText = count.getText().toString();
         }
         IO.execute(() -> {
             // 先处理「打开过、临时取消隐藏」的项：一键冻结时恢复隐藏，而不是冻结
@@ -28723,7 +29251,7 @@ public class FreezeListActivity extends BaseActivity {
             if (targets.isEmpty()) {
                 main.post(() -> {
                     restoreChannelAfterBatch();
-                    working = false;
+                    finishWorking();
                     stopFreezeSpin();
                     if (isFinishing() || isDestroyed()) {
                         return;
@@ -28747,7 +29275,7 @@ public class FreezeListActivity extends BaseActivity {
                 if (targets.isEmpty()) {
                     main.post(() -> {
                         restoreChannelAfterBatch();
-                        working = false;
+                        finishWorking();
                         stopFreezeSpin();
                         if (isFinishing() || isDestroyed()) {
                             return;
@@ -29018,7 +29546,7 @@ public class FreezeListActivity extends BaseActivity {
             main.post(() -> {
                 restoreChannelAfterBatch();
                 stopFreezeSpin();
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
@@ -29208,7 +29736,7 @@ public class FreezeListActivity extends BaseActivity {
         }
         // 主应用配了副应用：正常打开主应用，同时在后台顺带解冻副应用
         final String subKey = subOf(it.pkg);
-        working = true;
+        beginWorking();
         // 走 OPEN 独立线程：IO 里排着列表刷新/图标加载，点击不能排在它们后面
         com.jin.freeze.JinApp.OPEN.execute(() -> {
             PrivShell.Result r = execPm(it.pkg, it.userId, false);
@@ -29224,7 +29752,7 @@ public class FreezeListActivity extends BaseActivity {
                     && Boolean.TRUE.equals(SuspendSupport.suspendedOne(it.pkg))
                     ? "本机不允许取消暂停，无法打开" : null;
             main.post(() -> {
-                working = false;
+                finishWorking();
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }

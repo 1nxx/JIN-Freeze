@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -58,6 +59,22 @@ public final class JinToast {
     }
 
     private static void showOnMain(Context app, CharSequence text, int duration) {
+        Toast t = buildToast(app, text, duration);
+        if (t != null) {
+            t.show();
+        }
+    }
+
+    private static Toast buildToast(Context app, CharSequence text, int duration) {
+        Toast t = new Toast(app);
+        t.setView(buildCard(app, text));
+        t.setDuration(duration);
+        t.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, dp(app, 112));
+        return t;
+    }
+
+    /** 提示胶囊本体：Toast 的外观都从这里出。 */
+    private static View buildCard(Context app, CharSequence text) {
         int padH = dp(app, 14);
         int padV = dp(app, 10);
 
@@ -82,16 +99,14 @@ public final class JinToast {
         tv.setText(text);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         tv.setTextColor(TipStyle.text(app));
+        // 叠层显示时没有系统 Toast 那层宽度限制，这里自己限一下，避免长句顶到屏幕边
+        int screenW = app.getResources().getDisplayMetrics().widthPixels;
+        tv.setMaxWidth(Math.max(dp(app, 160), screenW - dp(app, 14 * 2 + 18 + 8 + 32)));
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.leftMargin = dp(app, 8);
         row.addView(tv, tlp);
-
-        Toast t = new Toast(app);
-        t.setView(row);
-        t.setDuration(duration);
-        t.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, dp(app, 112));
-        t.show();
+        return row;
     }
 
     private static int dp(Context c, float v) {
