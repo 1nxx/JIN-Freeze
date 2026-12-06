@@ -21664,7 +21664,7 @@ public class FreezeListActivity extends BaseActivity {
         titleLp.topMargin = Ui.dp(this, 10);
         box.addView(title, titleLp);
 
-        TextView hint = Ui.text(this, "点击右上角的更多标识添加面板", 12, Ui.TEXT_SECONDARY, false);
+        TextView hint = Ui.text(this, "点击右上角的 ⋮ 添加面板", 12, Ui.TEXT_SECONDARY, false);
         hint.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
