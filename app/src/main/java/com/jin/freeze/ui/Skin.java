@@ -8,6 +8,10 @@ import android.content.res.Configuration;
  * 背景皮肤（出厂默认是「默认」= 静止浅灰白底，值 {@link #CLASSIC}）：
  * <ul>
  *   <li>{@link #CLASSIC} 「默认」——静止浅灰白底（{@code #F2F5F9}），深色自动配套，无漂移不耗电</li>
+ *   <li>{@link #GLASS} 「光影」——冷调渐变 + 柔光 + 玻璃面板（渐变 / 高光 / 细描边）</li>
+ *   <li>{@link #LIQUID_GLASS} 「光晕」——参照 rdev/liquid-glass-react：
+ *       模糊壁纸透底 + 光影式干净细边，中心保持透明；深色为均匀深蓝黑底。
+ *       类名 LiquidGlass* 与枚举 LIQUID_GLASS 是内部代号，不再等于显示名</li>
  *   <li>{@link #LIQUID} 「流光」——渐变 + 缓慢漂移的色光</li>
  *   <li>{@link #DEFAULT} 「经典」——纯色底或自定义壁纸（原默认皮肤，改名后排在列表末尾）</li>
  * </ul>
@@ -22,21 +26,55 @@ public final class Skin {
     public static final int LIQUID = 1;
     /** 静止的浅灰白底（出厂默认外观，显示名「默认」）。 */
     public static final int CLASSIC = 2;
+    /** 光影（柔光玻璃）：冷调渐变 + 柔光 + 玻璃面板（渐变 / 高光 / 细描边）。 */
+    public static final int GLASS = 3;
+    /**
+     * 「光晕」（内部代号 LiquidGlass / LIQUID_GLASS，显示名见 {@link #NAMES}）。
+     * 参照 rdev/liquid-glass-react：模糊壁纸透底 + 光影式干净细边，中心保持透明。
+     */
+    public static final int LIQUID_GLASS = 4;
+    /**
+     * 「冰霜」——参照冰蓝白霜玻璃参考图：近白冰蓝底 + 极淡冰蓝/虹彩柔光 +
+     * 白色磨砂玻璃面板；深色为冰夜蓝底 + 暗蓝冰光。动效引擎与光影共用。
+     */
+    public static final int FROST = 5;
+    /**
+     * 「深海」——参照深海底 + 磨砂面板参考图：深海军蓝流动洋光底 +
+     * 玻璃面板；浅色为浅海蓝。动效引擎与光影共用。
+     */
+    public static final int ABYSS = 6;
+    /**
+     * 「典藏」——浅色取冰霜配色但色团用 FALLOFF_SILK（21 档连续衰减）平滑无圈线；
+     * 两模式都静态不跑表。现名「默认」（出厂默认皮肤）：
+     * **深色整套走 DeepGrayBg**（原「深灰」皮肤已并入默认深色，不再单列入口），
+     * 背景统一 #121A26，见 GlassPalettes；浅色仍走 TreasureBg 原配色。
+     */
+    public static final int TREASURE = 7;
+    /** 旧「深灰」皮肤的存档值（已移除）：读档时映射到 {@link #TREASURE}（默认深色即深灰）。 */
+    private static final int LEGACY_DEEP_GRAY = 8;
 
-    /** 皮肤显示名，下标即皮肤值：纯色壁纸款叫「经典」，静止浅灰白款就是出厂默认「默认」。 */
-    public static final String[] NAMES = {"经典", "流光", "默认"};
+    /** 皮肤显示名，下标即皮肤值。典藏改名「默认」（出厂默认皮肤），原「默认」改「经典」，原「经典」改「黑白」。 */
+    public static final String[] NAMES = {"黑白", "流光", "经典", "光影", "光晕", "冰霜", "深海", "默认"};
     public static final int COUNT = NAMES.length;
-    /** 选择列表的显示顺序：默认（静止浅灰白）置顶，其次流光，最后经典（纯色/壁纸）。 */
-    public static final int[] ORDER = {CLASSIC, LIQUID, DEFAULT};
-    /** 与 {@link #ORDER} 一一对应的列表文字。 */
-    public static final String[] PICKER_NAMES = {NAMES[CLASSIC], NAMES[LIQUID], NAMES[DEFAULT]};
+
+    /**
+     * 「柔光」组：光影 / 光晕 / 冰霜 / 深海四款归为一个主题皮肤，
+     * 默认变体是光晕。组内通过「色彩风格」切换。
+     */
+    public static final int[] SOFT_GLOW_VALUES = {LIQUID_GLASS, GLASS, FROST, ABYSS};
+    public static final String[] SOFT_GLOW_NAMES = {"光晕", "光影", "冰霜", "深海"};
+
+    /** 选择列表的显示顺序：默认（典藏）、经典、黑白、柔光、流光。 */
+    public static final String[] PICKER_NAMES = {"默认", "经典", "黑白", "柔光", "流光"};
+    /** PICKER_NAMES 各行对应的皮肤值；柔光行（下标 3）用 {@link #SOFT_GLOW_VALUES}[0] 作默认。 */
+    private static final int[] PICKER_SKINS = {TREASURE, CLASSIC, DEFAULT, LIQUID_GLASS, LIQUID};
 
     private static final String PREFS = "freeze_list";
     private static final String KEY = "bg_skin";
     private static final String THEME_KEY = "bg_skin_theme";
     private static final String SHAPE_KEY = "bg_skin_shape";
     private static final String POWER_KEY = "liquid_power";
-    /** 流光性能：1 = 性能（默认，正常漂移），0 = 省电（色光静止）。 */
+    /** 色光动效档位：1 = 性能（默认，正常漂移），0 = 省电（色光静止）。流光 / 光影共用。 */
     public static final int POWER_PERFORMANCE = 1;
     public static final int POWER_SAVER = 0;
 
@@ -48,20 +86,28 @@ public final class Skin {
     }
 
     private static int valid(int v) {
-        return v == LIQUID ? LIQUID : (v == CLASSIC ? CLASSIC : DEFAULT);
+        // 旧存档里的「深灰」（8）并入默认：默认深色即深灰配色
+        if (v == LEGACY_DEEP_GRAY) {
+            return TREASURE;
+        }
+        if (v == LIQUID || v == CLASSIC || v == GLASS || v == LIQUID_GLASS
+                || v == FROST || v == ABYSS || v == TREASURE) {
+            return v;
+        }
+        return DEFAULT;
     }
 
     /**
-     * 当前皮肤值。没存过这个键时：出厂默认是「默认」（静止浅灰白底，值 {@link #CLASSIC}）；
+     * 当前皮肤值。没存过这个键时：出厂默认是「默认」（典藏，值 {@link #TREASURE}）；
      * 但如果用户已经设过自定义壁纸（老版本升级上来），保持 {@link #DEFAULT}，壁纸才不会被铺底盖掉。
      */
     public static int get(Context c) {
         SharedPreferences p = prefs(c);
         if (!p.contains(KEY)) {
             boolean hasWallpaper = p.contains("wallpaper_uri") || p.contains("panel_wallpaper_uri");
-            return hasWallpaper ? DEFAULT : CLASSIC;
+            return hasWallpaper ? DEFAULT : TREASURE;
         }
-        return valid(p.getInt(KEY, CLASSIC));
+        return valid(p.getInt(KEY, TREASURE));
     }
 
     public static boolean liquid(Context c) {
@@ -73,6 +119,48 @@ public final class Skin {
         return c != null && get(c) == CLASSIC;
     }
 
+    /** 当前是否为「光影」皮肤（柔光玻璃板）。 */
+    public static boolean glass(Context c) {
+        return c != null && get(c) == GLASS;
+    }
+
+    /** 当前是否为「光晕」皮肤（模糊壁纸透底 + 光影式细边，中心透明）。 */
+    public static boolean liquidGlass(Context c) {
+        return c != null && get(c) == LIQUID_GLASS;
+    }
+
+    /** 当前是否为「冰霜」皮肤（冰蓝白霜玻璃）。 */
+    public static boolean frost(Context c) {
+        return c != null && get(c) == FROST;
+    }
+
+    /** 当前是否为「深海」皮肤（深海底 + 磨砂面板）。 */
+    public static boolean abyss(Context c) {
+        return c != null && get(c) == ABYSS;
+    }
+
+    /** 当前是否为「典藏」皮肤（浅色冰霜平滑 + 深色光晕）。 */
+    public static boolean treasure(Context c) {
+        return c != null && get(c) == TREASURE;
+    }
+
+    /**
+     * 光影家族：光影 / 冰霜 / 深海 / 典藏 四款共用同一套「渐变底 + 柔光色团 + 玻璃面板」引擎，
+     * 只有配色不同。非家族返回 -1。配色分发见 {@link GlassPalettes}。
+     */
+    public static int glassFamily(Context c) {
+        if (c == null) {
+            return -1;
+        }
+        int v = get(c);
+        return v == GLASS || v == FROST || v == ABYSS || v == TREASURE ? v : -1;
+    }
+
+    /** 四款玻璃皮肤都算：弹窗/按钮/卡片要走玻璃层而不是纯色卡片。 */
+    public static boolean glassLike(Context c) {
+        return glassFamily(c) >= 0 || liquidGlass(c);
+    }
+
     /**
      * 是否「铺底皮肤」（默认或流光）：忽略壁纸、整页铺底、弹窗/按钮走玻璃层。
      * 与 {@link #liquid(Context)} 的区别是「默认」也算铺底，但它没有色光漂移与流光专属设置。
@@ -82,7 +170,7 @@ public final class Skin {
             return false;
         }
         int v = get(c);
-        return v == LIQUID || v == CLASSIC;
+        return v == LIQUID || v == CLASSIC || glassFamily(c) >= 0 || v == LIQUID_GLASS;
     }
 
     /** 皮肤显示名。 */
@@ -96,20 +184,48 @@ public final class Skin {
         return NAMES[v];
     }
 
-    /** 皮肤值在选择列表里的行号（{@link #ORDER} 下标）；越界回 0。 */
+    /** 皮肤在选择列表中显示的名称（柔光组统一显示「柔光」）。 */
+    public static String pickerName(Context c) {
+        int v = get(c);
+        return isSoftGlow(v) ? "柔光" : NAMES[v];
+    }
+
+    /** 是否属于「柔光」组（光影 / 光晕 / 冰霜 / 深海）。 */
+    public static boolean isSoftGlow(int v) {
+        return v == GLASS || v == LIQUID_GLASS || v == FROST || v == ABYSS;
+    }
+
+    /** 柔光组当前变体在 {@link #SOFT_GLOW_VALUES} 中的下标；非组内回 0（光晕）。 */
+    public static int softGlowVariant(Context c) {
+        int v = get(c);
+        for (int i = 0; i < SOFT_GLOW_VALUES.length; i++) {
+            if (SOFT_GLOW_VALUES[i] == v) return i;
+        }
+        return 0;
+    }
+
+    /** 切换柔光组变体（0=光晕 / 1=光影 / 2=冰霜 / 3=深海）。 */
+    public static void setSoftGlowVariant(Context c, int variantIndex) {
+        if (variantIndex >= 0 && variantIndex < SOFT_GLOW_VALUES.length) {
+            set(c, SOFT_GLOW_VALUES[variantIndex]);
+        }
+    }
+
+    /** 皮肤值在选择列表里的行号（{@link #PICKER_NAMES} 下标）；柔光组统一回 3。 */
     public static int indexOf(int skin) {
         int v = valid(skin);
-        for (int i = 0; i < ORDER.length; i++) {
-            if (ORDER[i] == v) {
+        if (isSoftGlow(v)) return 3;
+        for (int i = 0; i < PICKER_SKINS.length; i++) {
+            if (PICKER_SKINS[i] == v) {
                 return i;
             }
         }
         return 0;
     }
 
-    /** 选择列表行号 → 皮肤值；越界回第 0 行。 */
+    /** 选择列表行号 → 皮肤值；柔光行回光晕（默认变体），越界回第 0 行。 */
     public static int at(int index) {
-        return (index >= 0 && index < ORDER.length) ? ORDER[index] : ORDER[0];
+        return (index >= 0 && index < PICKER_SKINS.length) ? PICKER_SKINS[index] : PICKER_SKINS[0];
     }
 
     public static void set(Context c, int skin) {
@@ -126,9 +242,43 @@ public final class Skin {
                 power == POWER_SAVER ? POWER_SAVER : POWER_PERFORMANCE).apply();
     }
 
-    /** 流光 + 省电：色光画一帧就停，不再按 10fps 重绘。经典本身静态，不走重绘。 */
-    public static boolean liquidLowPower(Context c) {
-        return liquid(c) && liquidPower(c) == POWER_SAVER;
+    /**
+     * 有色光需要按帧漂移的皮肤：只有流光。
+     * 「默认」（典藏）与「柔光」组都固定省电静止，「经典」「黑白」静态。
+     */
+    public static boolean animated(Context c) {
+        if (c == null) {
+            return false;
+        }
+        int v = get(c);
+        return v == LIQUID;
+    }
+
+    /**
+     * 有「性能 / 省电」这一档的皮肤：只有流光。
+     * 「默认」（典藏）与「柔光」组都固定省电不设选择项，「经典」「黑白」是纯静态底。
+     */
+    public static boolean powerApplicable(Context c) {
+        if (c == null) {
+            return false;
+        }
+        int v = get(c);
+        return v == LIQUID;
+    }
+
+    /**
+     * 省电档是否生效。柔光组（光影/光晕/冰霜/深海）与典藏（默认）固定省电无选择项；
+     * 流光看用户设置。省电 = 色光画一帧就停、光晕只画纯色底不采壁纸。
+     */
+    public static boolean lowPower(Context c) {
+        if (c == null) {
+            return true;
+        }
+        int v = get(c);
+        if (isSoftGlow(v) || v == TREASURE) {
+            return true;
+        }
+        return powerApplicable(c) && liquidPower(c) == POWER_SAVER;
     }
 
     public static boolean night(Context c) {

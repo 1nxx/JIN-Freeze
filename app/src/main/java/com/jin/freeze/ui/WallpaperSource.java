@@ -142,8 +142,9 @@ final class WallpaperSource {
     }
 
     /** 「同步全局」开关。 */
+    /** 全局美化同步：默认开启，不再提供关闭选项。 */
     static boolean globalOn(Context c) {
-        return c.getSharedPreferences(PREF, Context.MODE_PRIVATE).getBoolean(KEY_WALLPAPER_GLOBAL, false);
+        return true;
     }
 
     /** 长按选项框底图是否跟随壁纸：设置里只保留「同步全局」，老的单独开关不再生效。 */

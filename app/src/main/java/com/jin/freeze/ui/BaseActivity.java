@@ -59,6 +59,29 @@ public class BaseActivity extends AppCompatActivity {
         });
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        setLiquidPageActive(true);
+    }
+
+    @Override
+    protected void onPause() {
+        setLiquidPageActive(false);
+        super.onPause();
+    }
+
+    /**
+     * 页面退到后台 / 被别的页面盖住时停掉色光的 10fps 重绘，回前台重画一帧重新起步。
+     * 息屏那一档由 {@link LiquidClock} 的亮灭屏广播统一处理。
+     */
+    private void setLiquidPageActive(boolean active) {
+        View bg = getWindow().getDecorView().findViewWithTag("liquid_page_bg");
+        if (bg instanceof LiquidBgView) {
+            ((LiquidBgView) bg).setPageActive(active);
+        }
+    }
+
     /** 键盘当前是否可见（由上面的 insets 监听随时更新）。 */
     private boolean imeVisible;
     /** 需要「只在键盘弹出时显示光标」的输入框。 */

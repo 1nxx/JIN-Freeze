@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -531,7 +532,7 @@ public class AppFreezeActivity extends BaseActivity {
     /** 后台数一下当前可见包；比加载时多就提示刷新。 */
     private void checkPermissionGrowth() {
         IO.execute(() -> {
-            int now = getPackageManager().getInstalledPackages(0).size();
+            int now = queryInstalledPackages(getPackageManager()).size();
             main.post(() -> {
                 if (isFinishing() || isDestroyed() || refreshPromptShown
                         || !hasWindowFocus()) {
@@ -757,7 +758,12 @@ public class AppFreezeActivity extends BaseActivity {
         }
         StringBuilder cmd = new StringBuilder();
         for (int u : snap.users) {
-            cmd.append("echo \"@@P:").append(u).append("\"; pm list packages --user ").append(u).append("; ");
+            // -u 只对主用户(0)生效：MATCH_UNINSTALLED_PACKAGES 会让 --user N
+            // 连「系统里存在、但没安装给该用户」的包也一并返回，非主用户会
+            // 膨胀成主用户全集（实测双开 999：常规 20 → 加 -u 340），导致列表里
+            // 每个应用都多出一条「（双开）」副本。分身/双开只要真实装在该用户下的包。
+            cmd.append("echo \"@@P:").append(u).append("\"; pm list packages ")
+                    .append(u == 0 ? "-u " : "").append("--user ").append(u).append("; ");
             cmd.append("echo \"@@D:").append(u).append("\"; pm list packages -d --user ").append(u).append("; ");
             cmd.append("echo \"@@S:").append(u).append("\"; pm list packages -s --user ").append(u).append("; ");
         }
@@ -801,6 +807,42 @@ public class AppFreezeActivity extends BaseActivity {
         return snap;
     }
 
+    /**
+     * 取包口径与「雹」一致：带 MATCH_UNINSTALLED_PACKAGES，
+     * 停用 / 隐藏 / 已卸载但保留数据的包都能列出来（LSPosed 模块常见这些状态）。
+     * API 33+ 用 typed flags，低版本退回 int 重载。
+     */
+    private static final int QUERY_FLAGS = PackageManager.MATCH_UNINSTALLED_PACKAGES;
+
+    private static List<PackageInfo> queryInstalledPackages(PackageManager pm) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return new ArrayList<>(pm.getInstalledPackages(
+                    PackageManager.PackageInfoFlags.of(QUERY_FLAGS)));
+        }
+        return new ArrayList<>(pm.getInstalledPackages(QUERY_FLAGS));
+    }
+
+    private static List<ApplicationInfo> queryInstalledApplications(PackageManager pm) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return pm.getInstalledApplications(
+                    PackageManager.ApplicationInfoFlags.of(QUERY_FLAGS));
+        }
+        return pm.getInstalledApplications(QUERY_FLAGS);
+    }
+
+    /** 单个包补详情；拿不到返回 null，由调用方按包名录出。 */
+    private static PackageInfo queryPackageInfo(PackageManager pm, String pkg) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                return pm.getPackageInfo(pkg,
+                        PackageManager.PackageInfoFlags.of(QUERY_FLAGS));
+            }
+            return pm.getPackageInfo(pkg, QUERY_FLAGS);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private void loadApps() {
         if (loading) {
             return;
@@ -825,8 +867,9 @@ public class AppFreezeActivity extends BaseActivity {
 
             List<App> apps = new ArrayList<>();
             PackageManager pm = getPackageManager();
-            // 记录系统当前真正对外的可见包数：授权前后对比它就能知道是否刚放行
-            final int visibleNow = pm.getInstalledPackages(0).size();
+            // 记录系统当前真正对外的可见包数：授权前后对比它就能知道是否刚放行。
+            // 与列表用同一口径（MATCH_UNINSTALLED_PACKAGES），否则会比列表少算一批包
+            final int visibleNow = queryInstalledPackages(pm).size();
             final List<Integer> userIds = snap.users;
             // 主用户的系统包集合只取一次：既用于列表，也用来判断「获取应用列表」是否已放行
             final Set<String> shellPkgs0 = hasPriv && snap.packages.get(0) != null
@@ -836,16 +879,56 @@ public class AppFreezeActivity extends BaseActivity {
                         ? shellPkgs0
                         : snap.packages.getOrDefault(userId, new HashSet<>());
                 List<PackageInfo> installed = userId == 0
-                        ? pm.getInstalledPackages(0) : new ArrayList<>();
+                        ? queryInstalledPackages(pm) : new ArrayList<>();
+                if (userId == 0) {
+                    // 有些「隐藏应用列表」类 LSPosed 模块只 hook getInstalledPackages，
+                    // 不 hook getInstalledApplications；与雹同口径再取一次做并集。
+                    Set<String> seen = new HashSet<>();
+                    for (PackageInfo pi : installed) {
+                        if (pi != null && pi.packageName != null) {
+                            seen.add(pi.packageName);
+                        }
+                    }
+                    Set<String> extras = new HashSet<>();
+                    try {
+                        for (ApplicationInfo ai : queryInstalledApplications(pm)) {
+                            if (ai != null && ai.packageName != null
+                                    && !seen.contains(ai.packageName)) {
+                                extras.add(ai.packageName);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    // root / Shizuku 侧的系统全集：进程内被 hook 拦掉的包也在这里
+                    if (hasPriv) {
+                        for (String pkg : shellPkgs0) {
+                            if (!seen.contains(pkg)) {
+                                extras.add(pkg);
+                            }
+                        }
+                    }
+                    Set<String> sys0 = snap.system.get(0);
+                    for (String pkg : extras) {
+                        PackageInfo pi = queryPackageInfo(pm, pkg);
+                        if (pi != null) {
+                            installed.add(pi);
+                            continue;
+                        }
+                        // 系统侧列得到、进程内查不到详情：仍按包名录出，保证能加入名单
+                        App a = new App();
+                        a.label = pkg;
+                        a.pkg = pkg;
+                        a.userId = 0;
+                        a.system = sys0 != null && sys0.contains(pkg);
+                        a.frozen = disabled.contains(pkg) || suspended.contains(pkg);
+                        apps.add(a);
+                    }
+                }
                 if (userId != 0) {
                     Set<String> dis = snap.disabled.getOrDefault(userId, new HashSet<>());
                     Set<String> sys = snap.system.getOrDefault(userId, new HashSet<>());
                     for (String pkg : packages) {
-                        PackageInfo pi = null;
-                        try {
-                            pi = pm.getPackageInfo(pkg, 0);
-                        } catch (Exception ignored) {
-                        }
+                        PackageInfo pi = queryPackageInfo(pm, pkg);
                         if (pi != null) {
                             installed.add(pi);
                             continue;
@@ -978,12 +1061,77 @@ public class AppFreezeActivity extends BaseActivity {
         }
     }
 
+    /**
+     * 应用卡片底：黑白 / 经典沿用原来的纯白（深色 #1C1F24）卡片，这两款页面本身
+     * 就是浅灰白，白卡片不突兀；流光 / 柔光组 / 默认整页是彩色渐变，一块块纯白卡片
+     * 会像贴纸一样突兀，这里换成与页面同色的玻璃卡片（页面同色渐变 + 1dp 细描边），
+     * 只靠描边勾轮廓——和设置页、快面板、首次引导卡片是同一套语言。
+     */
+    private Drawable appCardBg(boolean selected) {
+        if (plainPickerCard()) {
+            return getDrawable(selected ? R.drawable.bg_card_selected : R.drawable.bg_card);
+        }
+        return glassCardBg(selected, Ui.dp(this, 16));
+    }
+
+    /** 顶部筛选胶囊：同一套玻璃底，只是圆角更大、选中态偏蓝。 */
+    private Drawable filterPillBg(boolean selected) {
+        if (plainPickerCard()) {
+            return getDrawable(selected ? R.drawable.bg_btn_blue_soft : R.drawable.bg_btn_white);
+        }
+        // 深灰与默认深色同款（用户指定）：玻璃家族「页面同色 + 细描边」，不做 Luma 标签特例
+        return glassCardBg(selected, Ui.dp(this, 22));
+    }
+
+    /** 只有「黑白」「经典」保留纯白卡片；其余皮肤的选择应用页都走玻璃/同色卡片。 */
+    private boolean plainPickerCard() {
+        return Skin.get(this) == Skin.DEFAULT || Skin.classic(this);
+    }
+
+    private Drawable glassCardBg(boolean selected, float radiusPx) {
+        if (Skin.liquidGlass(this)) {
+            return Ui.liquidGlassCardBg(this, Skin.night(this), radiusPx, selected);
+        }
+        int family = Skin.glassFamily(this);
+        if (family >= 0) {
+            // 玻璃家族（默认 / 光影 / 冰霜 / 深海）：与设置页同款「页面同色渐变 + 细描边」，
+            // 不再铺纯白或半透明白块，否则渐变页上会出现一排白框。
+            boolean night = Skin.night(this);
+            GradientDrawable g = new GradientDrawable();
+            g.setCornerRadius(radiusPx);
+            int top = GlassPalettes.bgTop(family, night);
+            int bottom = GlassPalettes.bgBottom(family, night);
+            if (top == bottom) {
+                g.setColor(top);
+            } else {
+                g.setColors(new int[]{top, bottom});
+                g.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+            }
+            if (selected) {
+                g.setColor(night ? 0x405B7FD0 : 0x60C7DEFF);
+            }
+            g.setStroke(Math.max(1, Ui.dp(this, 1)), GlassPalettes.paneStroke(family, night));
+            return g;
+        }
+        // 流光：半透明磨砂玻璃（能透出背景色光）+ 一圈淡描边，深浅色各一套
+        boolean night = Skin.night(this);
+        int fill = selected
+                ? (night ? 0x4A5B7FD0 : 0x8CC7DEFF)
+                : (night ? 0x1CFFFFFF : 0x5CFFFFFF);
+        int stroke = night ? 0x24FFFFFF : 0x8CFFFFFF;
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(radiusPx);
+        g.setStroke(Math.max(1, Ui.dp(this, 1)), stroke);
+        return g;
+    }
+
     private void switchFilter(boolean system) {
         showSystem = system;
-        filterUser.setBackgroundResource(system ? R.drawable.bg_btn_white : R.drawable.bg_btn_blue_soft);
-        filterUser.setTextColor(system ? getColor(R.color.blue) : getColor(R.color.tab_selected_text));
-        filterSystem.setBackgroundResource(system ? R.drawable.bg_btn_blue_soft : R.drawable.bg_btn_white);
-        filterSystem.setTextColor(system ? getColor(R.color.tab_selected_text) : getColor(R.color.blue));
+        filterUser.setBackground(filterPillBg(!system));
+        filterUser.setTextColor(pillTextColor(!system));
+        filterSystem.setBackground(filterPillBg(system));
+        filterSystem.setTextColor(pillTextColor(system));
         sysHintRow.setVisibility(system && !prefs().getBoolean(KEY_SYS_HINT_HIDDEN, false)
                 ? View.VISIBLE : View.GONE);
         // 只切换标签 + 重绘：冻结状态不会因为换标签而变，没必要再跑一次 pm 真值查询
@@ -1022,9 +1170,14 @@ public class AppFreezeActivity extends BaseActivity {
         TextView[] views = {stateAll, stateFrozen, stateUnfrozen, stateInList, stateNotInList};
         for (int i = 0; i < views.length; i++) {
             boolean on = i == stateFilter;
-            views[i].setBackgroundResource(on ? R.drawable.bg_btn_blue_soft : R.drawable.bg_btn_white);
-            views[i].setTextColor(on ? getColor(R.color.tab_selected_text) : getColor(R.color.blue));
+            views[i].setBackground(filterPillBg(on));
+            views[i].setTextColor(pillTextColor(on));
         }
+    }
+
+    /** 标签文字色：全部皮肤统一蓝/白口径（深灰与默认深色同款，用户指定）。 */
+    private int pillTextColor(boolean selected) {
+        return getColor(selected ? R.color.tab_selected_text : R.color.blue);
     }
 
     /** 冻结列表里的键：主用户是纯包名，分身是 pkg@uid（与冻结列表落盘格式一致）。 */
@@ -1225,7 +1378,7 @@ public class AppFreezeActivity extends BaseActivity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
         box.setPadding(Ui.dp(this, 6), Ui.dp(this, 12), Ui.dp(this, 6), Ui.dp(this, 10));
-        box.setBackgroundResource(R.drawable.bg_card);
+        box.setBackground(appCardBg(false));
         // 选择应用页点一下只留选中高亮，不再叠按压水波纹（避免看起来像一层阴影）
         if (!pickMode) {
             TypedValue tv = new TypedValue();
@@ -1301,7 +1454,7 @@ public class AppFreezeActivity extends BaseActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = Ui.dp(this, 6);
         row.setLayoutParams(rlp);
-        row.setBackgroundResource(R.drawable.bg_card);
+        row.setBackground(appCardBg(false));
         // 选择应用页只保留选中高亮，不叠按压水波纹
         if (!pickMode) {
             TypedValue tv = new TypedValue();
@@ -1717,8 +1870,7 @@ public class AppFreezeActivity extends BaseActivity {
             cell.name.setMaxWidth(maxW);
         }
         boolean sel = (batchMode || pickMode) && selected.contains(instanceKey(a.pkg, a.userId));
-        cell.root.setBackgroundResource(sel
-                ? R.drawable.bg_card_selected : R.drawable.bg_card);
+        cell.root.setBackground(appCardBg(sel));
     }
 
     /** 添加页内解冻：成功后恢复彩色并给出「已解冻」，失败展示 pm 真实输出。 */

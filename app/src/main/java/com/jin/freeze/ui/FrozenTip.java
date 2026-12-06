@@ -17,17 +17,9 @@ import com.jin.freeze.R;
  * 两个应用来回切换时看得出是一家的。
  * 系统 Toast 的字号、内边距、底色都改不了，所以这里用自定义 Toast 视图。
  * 底窗拿不到背后内容，做不了真实高斯模糊，用「半透明底色 + 一圈很淡的亮边」近似。
+ * 底色/文字/描边跟随当前主题皮肤（{@link TipStyle}），不再是写死的白/灰。
  */
 public final class FrozenTip {
-
-    /** 浅色模式：白色 85% 不透明，近黑文字。 */
-    private static final int BG_LIGHT = 0xD9FFFFFF;
-    private static final int TEXT_LIGHT = 0xFF1A1A1A;
-    private static final int EDGE_LIGHT = 0x14000000;
-    /** 深色模式：中性灰 70% 不透明，白字。 */
-    private static final int BG_DARK = 0xB34A4F57;
-    private static final int TEXT_DARK = 0xFFFFFFFF;
-    private static final int EDGE_DARK = 0x33FFFFFF;
 
     private FrozenTip() {
     }
@@ -144,14 +136,13 @@ public final class FrozenTip {
     }
 
     private static TextView buildView(Context app, String text) {
-        boolean night = (app.getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-
         TextView tv = new TextView(app);
         tv.setText(text);
         // 与系统 Toast 同量级：14sp 正文、左右 16dp 上下 10dp，跟在别处看到的提示一样大
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        tv.setTextColor(night ? TEXT_DARK : TEXT_LIGHT);
+        // 配色跟随当前主题皮肤（见 TipStyle）：浅色皮肤近白、深色皮肤近黑，
+        // 文字与描边按底色亮度自动切深/浅
+        tv.setTextColor(TipStyle.text(app));
         // 左侧贴凚 logo：用 compound drawable 而不是改成 ViewGroup，这样 Tip.setText
         // 仍能直接改文案；drawable 必须 setBounds，否则 108dp 的 vector 会被原尺寸撑开
         android.graphics.drawable.Drawable logo = app.getDrawable(R.drawable.ic_launcher);
@@ -166,9 +157,9 @@ public final class FrozenTip {
         int padV = dp(app, 10);
         tv.setPadding(padH, padV, padH, padV);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(night ? BG_DARK : BG_LIGHT);
+        bg.setColor(TipStyle.bg(app));
         bg.setCornerRadius(dp(app, 22));
-        bg.setStroke(dp(app, 1), night ? EDGE_DARK : EDGE_LIGHT);
+        bg.setStroke(dp(app, 1), TipStyle.edge(app));
         tv.setBackground(bg);
         return tv;
     }

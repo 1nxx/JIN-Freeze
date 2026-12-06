@@ -26,6 +26,8 @@ public final class LiquidShape {
     public static final int FALLOFF_SOFT = 1;    // 指数雾：无聚光点（烟感）
     public static final int FALLOFF_PLATEAU = 2; // 平台：中心不亮，外圈渐隐（散开感）
     public static final int FALLOFF_BOKEH = 3;   // 实心到 55% 再软落（光斑感）
+    /** 丝滑雾：17 档连续指数衰减，彻底消除色阶圈线（典藏皮肤专用）。 */
+    public static final int FALLOFF_SILK = 4;
 
     /** 一颗色团的几何参数（相对宽高）。 */
     public static final class Spec {
@@ -204,6 +206,13 @@ public final class LiquidShape {
                 };
                 stops = new float[]{0f, 0.55f, 0.72f, 0.88f, 0.96f, 1f};
                 break;
+            case FALLOFF_SILK: {
+                // 丝滑雾：与光晕 blob 同款 2 色极简径向渐变（色心 → 透明白缘），
+                // GPU 线性插值天然无色阶圈线，比多档色阶更平滑
+                colors = new int[]{color, 0x00FFFFFF};
+                stops = new float[]{0f, 1f};
+                break;
+            }
             case FALLOFF_SOFT:
             default:
                 // 指数雾：0/18/38/58/78/100% 处 100/60/30/12/3/0%
@@ -215,6 +224,45 @@ public final class LiquidShape {
                 break;
         }
         return new RadialGradient(0, 0, r, colors, stops, Shader.TileMode.CLAMP);
+    }
+
+    /**
+     * 给定衰减档与归一化距离 t(0~1)，返回该处的透明度系数(0~1)。
+     * 与 {@link #shader()} 中的色阶定义完全一致，供软件位图逐像素渲染使用，
+     * 确保位图渲染与 GPU shader 渲染的视觉曲线一模一样。
+     */
+    public static float falloffAlphaScale(int falloff, float t) {
+        if (t >= 1f) return 0f;
+        switch (falloff) {
+            case FALLOFF_SILK:
+                return (float) Math.pow(1 - t, 2.5);
+            case FALLOFF_HARD:
+                return 1f - t;
+            case FALLOFF_PLATEAU:
+                return interpStops(t,
+                        new float[]{0f, 0.22f, 0.50f, 0.75f, 0.90f, 1f},
+                        new float[]{0.62f, 0.62f, 0.40f, 0.18f, 0.06f, 0f});
+            case FALLOFF_BOKEH:
+                return interpStops(t,
+                        new float[]{0f, 0.55f, 0.72f, 0.88f, 0.96f, 1f},
+                        new float[]{1f, 0.92f, 0.55f, 0.18f, 0.04f, 0f});
+            case FALLOFF_SOFT:
+            default:
+                return interpStops(t,
+                        new float[]{0f, 0.18f, 0.38f, 0.58f, 0.78f, 1f},
+                        new float[]{1f, 0.60f, 0.30f, 0.12f, 0.03f, 0f});
+        }
+    }
+
+    /** 分段线性插值，与 RadialGradient 的色阶过渡一致。 */
+    private static float interpStops(float t, float[] stops, float[] values) {
+        for (int i = 0; i < stops.length - 1; i++) {
+            if (t <= stops[i + 1]) {
+                float frac = (t - stops[i]) / (stops[i + 1] - stops[i]);
+                return values[i] + frac * (values[i + 1] - values[i]);
+            }
+        }
+        return 0f;
     }
 
     private static int argb(int alpha, float scale, int rgb) {

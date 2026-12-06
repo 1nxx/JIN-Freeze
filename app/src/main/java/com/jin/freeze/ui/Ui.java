@@ -533,6 +533,19 @@ public final class Ui {
     public static void applyDialogBg(View v) {
         Context c = v.getContext();
         v.setTag(TAG_PANEL_CARD, Boolean.TRUE);
+        // 光晕优先：面板中心几乎透明，边缘按「光影」模式只留 1dp 细描边 + 高光
+        if (Skin.liquidGlass(c)) {
+            applyLiquidGlassPanelBg(v, Skin.night(c));
+            hostTint(v);
+            return;
+        }
+        // 光影家族（光影 / 冰霜 / 深海）：卡片是「柔光 + 渐变 + 顶部高光 + 细描边」，
+        // 不是一层平白雾；配色由 GlassPane 内部按皮肤分发
+        if (Skin.glassFamily(c) >= 0) {
+            applyGlassPanelBg(v, Skin.night(c));
+            hostTint(v);
+            return;
+        }
         // 液态皮肤优先：面板做成半透明玻璃，让窗口底下的液态层透出来
         if (Skin.flowing(c)) {
             // 玻璃只留薄雾：压太厚（72%/68%）会把卡片里的色光盖成纯白/纯黑，
@@ -584,6 +597,167 @@ public final class Ui {
         v.setClipToOutline(true);
     }
 
+    /**
+     * 玻璃皮肤的面板：柔光垫底 + 玻璃盖面（渐变 / 高光 / 细描边），圆角与 bg_dialog 一致。
+     * 盖面自己也吃 alpha，所以「设置页与快面板透明度」拉滑块时卡片会整体变淡。
+     */
+    private static void applyGlassPanelBg(View v, boolean night) {
+        Context c = v.getContext();
+        float radius = promptRadius(c);
+        // 光影 / 冰霜 / 深海（深浅两种模式都是）：设置页 / 快面板卡片与页面背景**同色**，
+        // 不再叠玻璃白 / 渐变，不发亮也不发黑；只留 1dp 细描边勾轮廓。
+        // 不走 LiquidBgDrawable + GlassPane 自绘层——实测这台机器（vivo V2352A）弹窗里
+        // 自绘底色/填充整层不上屏，只有普通 Paint（描边）和系统 GradientDrawable 能稳定渲染。
+        // 配色由 GlassPalettes 按皮肤分发（FROST / GLASS / ABYSS 各取各的 bgTop / bgBottom）。
+        if (Skin.glassFamily(c) >= 0) {
+            int family = Skin.glassFamily(c);
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.RECTANGLE);
+            g.setCornerRadius(radius);
+            int top = GlassPalettes.bgTop(family, night);
+            int bottom = GlassPalettes.bgBottom(family, night);
+            if (top == bottom) {
+                g.setColor(top);
+            } else {
+                g.setColors(new int[]{top, bottom});
+                g.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+            }
+            g.setStroke(Math.max(1, Math.round(c.getResources().getDisplayMetrics().density)),
+                    GlassPalettes.paneStroke(family, night));
+            v.setBackground(g);
+            final float r = radius;
+            v.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+                }
+            });
+            v.setClipToOutline(true);
+            return;
+        }
+        v.setBackground(glassLayerBg(c, night, radius));
+        final float r = radius;
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+            }
+        });
+        v.setClipToOutline(true);
+    }
+
+    /** 玻璃底：柔光（{@link LiquidBgDrawable}）+ 玻璃盖面（{@link GlassPane}）。 */
+    public static android.graphics.drawable.Drawable glassLayerBg(
+            Context c, boolean night, float radiusPx) {
+        LiquidBgDrawable glow = new LiquidBgDrawable(c);
+        glow.start();
+        return new LayerDrawable(new android.graphics.drawable.Drawable[]{
+                glow, new GlassPane(c, night, radiusPx)});
+    }
+
+    /**
+     * 光影皮肤下的圆形按钮底（底部冻结/解冻那颗）：页面同色的冷调渐变 + 减浓玻璃盖面。
+     *
+     * <p>两处都跟面板不同：其一底色不用柔光层——四团柔光压进 48dp 的小圆里会全叠在一起，
+     * 整颗被糊成一片白，比页面亮一大截；其二盖面倍率降到 0.42，否则面板那套
+     * （#96 白 → #28 白 + 61% 高光）铺在小圆上同样是死白。现在保留的是
+     * 「上亮下暗 + 左上高光 + 一圈细边」的玻璃结构，亮度与页面基本齐平。
+     */
+    public static android.graphics.drawable.Drawable glassFabBg(
+            Context c, boolean night, float radiusPx) {
+        // 底色只是一层和页面底部同色的冷调渐变，玻璃感靠 GlassPane 的白高光 + 细描边，
+        // 不再往按钮里塞柔光（小圆会把柔光压缩成一整片白）；
+        // 配色按皮肤分发（光影 / 冰霜 / 深海各自一套）
+        int skin = Skin.get(c);
+        // 与参考 APK 一致：默认皮肤（典藏 TREASURE）也走这套
+        // GradientDrawable(fabBgTop/Bottom) + GlassPane(0.42f, fab=true) 玻璃层叠，
+        // 不另造专用底；系统阴影由 applyFlowingFabBackdrop 的 elevation=0 关掉。
+        android.graphics.drawable.GradientDrawable base =
+                new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{GlassPalettes.fabBgTop(skin, night),
+                                GlassPalettes.fabBgBottom(skin, night)});
+        base.setCornerRadius(radiusPx);
+        return new LayerDrawable(new android.graphics.drawable.Drawable[]{
+                base, new GlassPane(c, night, radiusPx, 0.42f, true)});
+    }
+
+    // ---------- 光晕：透明底 + 光影式干净细边 ----------
+
+    /** 光晕面板：模糊壁纸垫底 + 光影式细边盖面，圆角与 bg_dialog 一致。 */
+    private static void applyLiquidGlassPanelBg(View v, boolean night) {
+        Context c = v.getContext();
+        float radius = promptRadius(c);
+        // 光晕：设置页 / 快面板卡片与页面背景同色（深色 #0D1323、浅色冰蓝渐变），
+        // 不走自绘层——同冰霜 / 深海，这台机器弹窗里自绘填充不上屏，只有
+        // 系统 GradientDrawable 能稳定渲染；只留 1dp 细描边勾轮廓。
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setCornerRadius(radius);
+        if (night) {
+            g.setColor(LiquidGlassBg.bgTop(true));
+        } else {
+            g.setColors(new int[]{LiquidGlassBg.bgTop(false), LiquidGlassBg.bgBottom(false)});
+            g.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+        }
+        g.setStroke(Math.max(1, Math.round(c.getResources().getDisplayMetrics().density)),
+                LiquidGlassBg.strokeTop(night));
+        v.setBackground(g);
+        final float r = radius;
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+            }
+        });
+        v.setClipToOutline(true);
+    }
+
+    /**
+     * 光晕底：卡片自己画一份「放大错位的模糊壁纸」垫底。
+     * 不垫这层就会把弹窗后面的列表文字/图标一起透出来造成叠字；
+     * 垫了之后玻璃里的色块与页面错开，才有「透过玻璃看」的层次。
+     */
+    public static android.graphics.drawable.Drawable liquidGlassLayerBg(
+            Context c, boolean night, float radiusPx) {
+        LiquidBgDrawable glow = new LiquidBgDrawable(c);
+        glow.start();
+        return new LayerDrawable(new android.graphics.drawable.Drawable[]{
+                glow, new LiquidGlassPane(c, night, radiusPx)});
+    }
+
+    /** 光晕圆形按钮：半透底 + 光影式细描边（小圆不能铺满高光）。 */
+    public static android.graphics.drawable.Drawable liquidGlassFabBg(
+            Context c, boolean night, float radiusPx) {
+        android.graphics.drawable.GradientDrawable base =
+                new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{LiquidGlassBg.fabBgTop(night),
+                                LiquidGlassBg.fabBgBottom(night)});
+        base.setCornerRadius(radiusPx);
+        return new LayerDrawable(new android.graphics.drawable.Drawable[]{
+                base, new LiquidGlassPane(c, night, radiusPx, true)});
+    }
+
+    /**
+     * 「选择应用」页卡片：半透底 + 光影式细边，选中态压一层蓝。
+     * 纯白卡片在模糊壁纸上会像贴纸，这里和页面同一套玻璃语言。
+     */
+    public static android.graphics.drawable.Drawable liquidGlassCardBg(
+            Context c, boolean night, float radiusPx, boolean selected) {
+        android.graphics.drawable.GradientDrawable base =
+                new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{LiquidGlassBg.fabBgTop(night),
+                                LiquidGlassBg.fabBgBottom(night)});
+        base.setCornerRadius(radiusPx);
+        if (selected) {
+            base.setColor(night ? 0x405B7FD0 : 0x60C7DEFF);
+        }
+        return new LayerDrawable(new android.graphics.drawable.Drawable[]{
+                base, new LiquidGlassPane(c, night, radiusPx)});
+    }
+
     /** 液态皮肤的玻璃面板：液态色光垫底 + 半透明玻璃盖面，圆角与 bg_dialog 一致。 */
     private static void applyLiquidPanelBg(View v, int pct) {
         Context c = v.getContext();
@@ -603,7 +777,7 @@ public final class Ui {
     }
 
     /**
-     * 液态玻璃统一档位：只留一层薄雾保证文字可读，色光要明显透出来。
+     * 玻璃层统一档位：只留一层薄雾保证文字可读，色光要明显透出来。
      * 夜间色团更饱和，多压一点点给浅色文字让路。
      */
     public static int liquidGlassPct(boolean night) {
@@ -622,7 +796,7 @@ public final class Ui {
     }
 
     /**
-     * 液态玻璃底：底层 LiquidBgDrawable（10fps 漂移）+ 上层半透明玻璃。
+     * 流光玻璃底：底层 LiquidBgDrawable（10fps 漂移）+ 上层半透明玻璃。
      * 圆角由调用方 clipToOutline 裁，这里两层都画满 bounds。
      */
     public static android.graphics.drawable.Drawable liquidLayerBg(

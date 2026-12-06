@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 反馈Q群：圆角对话气泡 + 三点 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M7.2,4.6h9.6a3.6,3.6 0 0 1 3.6,3.6v5.2a3.6,3.6 0 0 1-3.6,3.6h-6.4l-4.2,3.2v-3.2a3.6,3.6 0 0 1-2.6-3.6v-5.2a3.6,3.6 0 0 1 3.6-3.6z"
+        android:strokeColor="#000000"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.7" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M8.4,10.4a0.95,0.95 0 1,0 0,1.9a0.95,0.95 0 1,0 0,-1.9z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M12,10.4a0.95,0.95 0 1,0 0,1.9a0.95,0.95 0 1,0 0,-1.9z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M15.6,10.4a0.95,0.95 0 1,0 0,1.9a0.95,0.95 0 1,0 0,-1.9z" />
+</vector>

@@ -5,6 +5,7 @@ import android.app.Application;
 import com.jin.freeze.core.AuthMode;
 import com.jin.freeze.core.PrivShell;
 import com.jin.freeze.core.ShortcutSync;
+import com.jin.freeze.ui.LiquidClock;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -36,6 +37,7 @@ public class JinApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        LiquidClock.init(this);
         AuthMode.init(this);
         PrivShell.init(this);
         ShortcutSync.publish(this);

@@ -221,6 +221,13 @@ public class FreezeListActivity extends BaseActivity {
     private static final String KEY_HINT_SUFFIX_HIDDEN = "hint_suffix_hidden_";
     /** 关于凚里的「开源项目」入口地址。 */
     private static final String OPEN_SOURCE_URL = "https://github.com/by32mu/JIN-Freeze";
+    /** 反馈Q群：QQ 官方 universal-share 加群链接（设置 → 关于 → 反馈Q群）。 */
+    private static final String FEEDBACK_QQ_URL =
+            "https://qun.qq.com/universal-share/share?ac=1"
+                    + "&authKey=ZghjnhLyeizafptFBR3HBRC6N7EZWSmWY5J83HHjbBqlmeLNyFwdCWa%2BNvPm1gTt"
+                    + "&busi_data=eyJncm91cENvZGUiOiIxMjEyMTkyMDAiLCJ0b2tlbiI6Ik1LcFpUSlk2cTVHTVd6Qmlpbk0rcll1QUo1MzlxbXRNaFNBMFVnTnRzMEtwTUdjeWhlL2tXTXhTYUdvS09uUWwiLCJ1aW4iOiIxNjgwMDA4NzAifQ%3D%3D"
+                    + "&data=lXjbBi5LXmNAYR2UvOiRlkiOE-XTaQMOatL_txa0ZM3bjKvOEYcBuc0GAc9aXmdh5X78NtlhVeFn1ynCey_J5g"
+                    + "&svctype=4&tempid=h5_group_info";
     /** 检查更新的 GitHub 发布页：下载失败 / 想手动下载时的兜底出口。 */
     private static final String RELEASE_PAGE_URL =
             "https://github.com/by32mu/JIN-Freeze/releases/latest";
@@ -662,6 +669,20 @@ public class FreezeListActivity extends BaseActivity {
     private View emptyState;
     /** 空态定位的全局布局回调是否已挂上（只挂一次）。 */
     private boolean emptyCenterHooked;
+    /** 全屏空态是否已经按列表区定位过一次：定位前先不显示，避免首帧画在页面正中再跳。 */
+    private boolean emptyPlaced;
+    /** 空态想显示但还在等定位：定位完成后由 centerEmptyStateInList 统一揭晓。 */
+    private boolean emptyShowPending;
+    /**
+     * 全屏空态定位好的 translationY，跨「切深浅色重建 Activity」缓存。
+     * 切深浅不改屏幕几何，重建后直接套用这个坐标并保持可见，
+     * 不再走「先 INVISIBLE → 重新定位 → 揭晓」，否则那一帧会空一下 / 位置微动＝跳。
+     * 屏幕配置（方向 / 宽高 dp）变了就作废重算。
+     */
+    private static float sEmptyTy = Float.NaN;
+    private static int sEmptyOrientation;
+    private static int sEmptyWidthDp;
+    private static int sEmptyHeightDp;
     /** 本次选应用从哪个标签点「+」进来：新加入的应用落到该标签（用户应用进系统标签会被拒绝）。 */
     private String pickerTargetTab;
     private android.app.Dialog layoutDialog;
@@ -739,6 +760,10 @@ public class FreezeListActivity extends BaseActivity {
     private static boolean modeOnboardingUiOfferIcon;
     /** 当前首次引导卡片：切深浅色重建前收掉，避免旧窗口泄漏。 */
     private AlertDialog modeOnboardingDialog;
+    /** 首次引导卡片显示期间隐藏页面空态（无 dim，空态图标/「添加应用」会从卡片上下露出来）。 */
+    private boolean onboardingHidesEmpty;
+    /** 引导期间被压下的空态：引导结束后要不要补显示。 */
+    private boolean onboardingEmptyWanted;
     /** 即停Lite 当前选择的方式（v1/v2/kill/api），空 = 未开启；列表名称旁显示同名标识。 */
     private String tombModeLabel = "";
     /** 即停Lite 的「按标签执行」子行：仅在启用即停时显示。 */
@@ -784,10 +809,13 @@ public class FreezeListActivity extends BaseActivity {
     private LinearLayout liquidShapeRow;
     /** 流光形态状态字。 */
     private TextView liquidShapeState;
-    /** 流光性能行（选流光才显示）：性能 / 省电。 */
+    /** 性能 / 省电行（流光与光影共用）：性能 = 正常漂移，省电 = 色光静止。 */
     private LinearLayout liquidPowerRow;
     /** 流光性能状态字。 */
     private TextView liquidPowerState;
+    /** 柔光组「色彩风格」行（光晕/光影/冰霜/深海），选柔光才显示。 */
+    private LinearLayout softGlowStyleRow;
+    private TextView softGlowStyleState;
     /** 流光下要隐藏的壁纸相关行（当前壁纸/同步全局/弹窗明暗/壁纸模糊）：默认皮肤才显示。 */
     private final java.util.ArrayList<View> liquidWallpaperRows = new java.util.ArrayList<>();
     /** 只在流光下收起的三行（全屏列表背景透明度 / 全屏外模糊 / 设置页与快面板透明度）。 */
@@ -844,6 +872,11 @@ public class FreezeListActivity extends BaseActivity {
     private static boolean quickPanelReopenPending;
     private static boolean quickPanelReopenExpanded;
     private static int settingsReopenScrollY;
+    /** 切深浅色重建后要重开的独立弹窗（关于凚 / 更新日志 / 致谢 / 备份 / 恢复）。 */
+    private static String infoDialogReopenKey;
+    /** 当前开着的独立弹窗及其 key：重建前靠它判断要不要恢复。 */
+    private android.app.Dialog infoDialog;
+    private String infoDialogKey;
     /** 设置页的滚动容器（重建前取位置，重建后还原）。 */
     private android.widget.ScrollView settingsScrollView;
     /** 打开设置页时要恢复的滚动位置；普通打开是 0。 */
@@ -1980,17 +2013,32 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 底部雪花按钮底板：与面板同一套档位，值单独记忆；点按/长按行为不变。 */
     private void applyFabSurface() {
-        // 液态皮肤：按钮底板固定玻璃底，不能再按「透明度」档位压 alpha，
+        // 流光 / 光影：按钮底板固定玻璃底，不能再按「透明度」档位压 alpha，
         // 否则会被压成几乎全透明，看着像没渲染。
-        // 经典皮肤与默认一致：走主题圆底 + 用户透明度档位，所以这里只认真正的流光。
-        if (Skin.liquid(this)) {
-            applyLiquidFabBackdrop();
+        // 经典皮肤与默认一致：走主题圆底 + 用户透明度档位，所以这里只认铺底玻璃的那两款。
+        if (fabUsesGlass()) {
+            applyFlowingFabBackdrop();
             return;
         }
         int pct = prefs().getInt(lk(KEY_FAB_SURFACE),
                 panelMode ? PANEL_FAB_SURFACE_DEFAULT : FULL_FAB_SURFACE_DEFAULT);
         applySurface(fabGroup, pct);
         applySurface(unfreezeFab, pct);
+    }
+
+    /** 底部冻结按钮是否走玻璃底：流光、光影都走；「默认」与经典走主题圆底 + 透明度档位。 */
+    private boolean fabUsesGlass() {
+        return Skin.liquid(this) || Skin.glassLike(this);
+    }
+
+    /** 柔光组（光晕/光影/冰霜/深海）：页面底与按钮底都是玻璃，但调节项限制要与流光一致。 */
+    private boolean softGlowSkin() {
+        return Skin.glassLike(this) && !Skin.treasure(this);
+    }
+
+    /** 调节项收起口径：流光与柔光组收起（隐藏限制和流光保持一致）；默认/经典/黑白全可见可调。 */
+    private boolean hidesTuningRows() {
+        return Skin.liquid(this) || softGlowSkin();
     }
 
     /** 壁纸降采样图：底部按钮底板拿它放大当磨砂底，按按钮位置做局部对齐。 */
@@ -2019,7 +2067,7 @@ public class FreezeListActivity extends BaseActivity {
     private void refreshFullBlurRow() {
         // 「全屏外模糊」只在页面背景没铺满时才有意义：流光整页色光（看不出外部），直接收起；
         // 默认（浅灰白底）与经典跟着背景透明度走——背景 100% 不透明时隐藏，调低就出现
-        boolean show = fullBlurLabelView != null && !panelMode && !Skin.liquid(this)
+        boolean show = fullBlurLabelView != null && !panelMode && !hidesTuningRows()
                 && (100 - prefs().getInt(KEY_FULL_SURFACE, SURFACE_SOLID)) > 0;
         if (fullBlurLabelView != null) {
             fullBlurLabelView.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -2030,16 +2078,16 @@ public class FreezeListActivity extends BaseActivity {
     }
 
     /** 壁纸设好/清掉后立刻切换这几条的显隐，不用重建设置页。
-     *  流光皮肤下按钮底板是流动色光的玻璃层，透明度/模糊度两条都不再起作用，一起隐藏。
-     *  经典皮肤与默认一致（主题圆底 + 透明度档位），这两条照常显示。 */
+     *  只有流光皮肤下按钮底板是色光玻璃层，透明度/模糊度两条都不再起作用，一起隐藏；
+     *  默认（典藏）/ 经典 / 黑白 / 柔光的调节项全部保持可见。 */
     private void refreshFabWallpaperRows() {
-        boolean wp = wallpaperBitmap != null && !Skin.liquid(this);
-        boolean liquid = Skin.liquid(this);
+        boolean glass = hidesTuningRows();
+        boolean wp = wallpaperBitmap != null && !glass;
         if (fabBlurSection != null) {
             fabBlurSection.setVisibility(wp ? View.VISIBLE : View.GONE);
         }
         if (fabAlphaSection != null) {
-            fabAlphaSection.setVisibility(wp || liquid ? View.GONE : View.VISIBLE);
+            fabAlphaSection.setVisibility(wp || glass ? View.GONE : View.VISIBLE);
         }
         // 明暗度 / 壁纸模糊度只对自定义壁纸有意义，没壁纸时收起
         if (wpDimSection != null) {
@@ -2077,10 +2125,10 @@ public class FreezeListActivity extends BaseActivity {
         if (fabGroup == null) {
             return;
         }
-        // 流光皮肤：底板是玻璃层，不能被壁纸磨砂底或主题圆底覆盖（否则按钮看着像没渲染）
-        // 经典皮肤要与默认完全一致，所以这里只认真正的流光
-        if (Skin.liquid(this)) {
-            applyLiquidFabBackdrop();
+        // 流光/光影皮肤：底板是玻璃层，不能被壁纸磨砂底或主题圆底覆盖（否则按钮看着像没渲染）
+        // 经典皮肤要与默认完全一致，所以这里只认铺底玻璃的那两款
+        if (fabUsesGlass()) {
+            applyFlowingFabBackdrop();
             return;
         }
         if (wallpaperBitmap == null || fabBlurSource == null || fabBlurSource.isRecycled()) {
@@ -2320,7 +2368,12 @@ public class FreezeListActivity extends BaseActivity {
                 }
                 applyFullscreenSurface();
             }
-            applyLiquidFabBackdrop();
+            // 「默认」也走铺底分支，但它的按钮是主题圆底，不能套色光玻璃
+            if (fabUsesGlass()) {
+                applyFlowingFabBackdrop();
+            } else {
+                applyFabBackdrop();
+            }
             refreshGlobalSurfaceBg();
             // 页面文字/搜索框/标签/四角图标：切到流光是原地刷新，不重建 Activity，
             // 这里必须重算一遍，否则会保留上一套壁纸反色（深壁纸白字压在浅色色光上看不见）
@@ -2418,43 +2471,108 @@ public class FreezeListActivity extends BaseActivity {
         }
     }
 
-    /** 液态皮肤下底部冻结按钮也换成同一套玻璃底，色光直接叠进按钮底板（不依赖窗口底透出）。 */
-    private void applyLiquidFabBackdrop() {
+    /**
+     * 铺底皮肤（流光 / 光影）下底部冻结按钮也换成同一套玻璃底，
+     * 色光直接叠进按钮底板（不依赖窗口底透出）。
+     */
+    private void applyFlowingFabBackdrop() {
         if (fabGroup == null) {
             return;
         }
-        boolean night = Skin.night(this);
-        // 玻璃只盖两成多不透明，液态色光直接垫在按钮底板里，雪花背后就是流动色光。
+        // 玻璃只盖两成多不透明，色光直接垫在按钮底板里，雪花背后就是流动色光。
         // 半径必须始终等于整颗按钮的一半（fab_group = 按钮 + 四周 4dp 内边距）：固定 26dp 时
         // 按钮调到 50dp 以上就不再是正圆，会看到四个角被削成圆角方块
         float radius = Ui.dp(this, fabSizeDp + 8) / 2f;
-        fabGroup.setBackground(Ui.liquidLayerBg(this, night, Ui.liquidGlassPct(this, night), radius));
-        fabGroup.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override
-            public void getOutline(android.view.View view, android.graphics.Outline outline) {
-                // 按实际宽高取一半，拖动大小滑块后不用重建也是正圆
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
-                        Math.min(view.getWidth(), view.getHeight()) / 2f);
-            }
-        });
-        fabGroup.setClipToOutline(true);
-        if (unfreezeFab != null) {
-            unfreezeFab.setBackground(Ui.liquidLayerBg(this, night, Ui.liquidGlassPct(this, night), radius));
-            unfreezeFab.setOutlineProvider(new android.view.ViewOutlineProvider() {
+        // 默认：玻璃层叠底（见 Ui.glassFabBg）
+        boolean treasure = Skin.treasure(this);
+        fabGroup.setBackground(fabLayerBg(radius));
+        if (treasure) {
+            // 默认皮肤同样走玻璃层叠底（GradientDrawable + GlassPane 0.42f），见 Ui.glassFabBg。
+            // 必须关掉 view 的 elevation 系统阴影：它不受 background alpha 影响，
+            // 透明度拉到 100%（存储 0）时底色没了、阴影还在，浅色下就是一圈八角形 + 残影。
+            fabGroup.setElevation(0f);
+            fabGroup.setOutlineProvider(null);
+            fabGroup.setClipToOutline(false);
+        } else {
+            fabGroup.setOutlineProvider(new android.view.ViewOutlineProvider() {
                 @Override
                 public void getOutline(android.view.View view, android.graphics.Outline outline) {
+                    // 按实际宽高取一半，拖动大小滑块后不用重建也是正圆
                     outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
                             Math.min(view.getWidth(), view.getHeight()) / 2f);
                 }
             });
-            unfreezeFab.setClipToOutline(true);
+            fabGroup.setClipToOutline(true);
         }
-        // -2 标记当前是液态玻璃底，切回默认时 applyFabBackdrop 会按主题底恢复
+        if (unfreezeFab != null) {
+            unfreezeFab.setBackground(fabLayerBg(radius));
+            if (treasure) {
+                unfreezeFab.setElevation(0f);
+                unfreezeFab.setOutlineProvider(null);
+                unfreezeFab.setClipToOutline(false);
+            } else {
+                unfreezeFab.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override
+                    public void getOutline(android.view.View view, android.graphics.Outline outline) {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
+                                Math.min(view.getWidth(), view.getHeight()) / 2f);
+                    }
+                });
+                unfreezeFab.setClipToOutline(true);
+            }
+        }
+        // 光晕浅色：把 24dp 的系统投影也去掉——细边换成淡灰蓝后（见 LiquidGlassBg），
+        // 投影在浅底上会变成一圈发灰的光晕，跟默认皮肤那颗「页面色圆 + 一排细边」不一个语言。
+        // 深色仍留投影（亮白细边 + 深底需要那点厚薄）。
+        if (!treasure && Skin.liquidGlass(this) && !Skin.night(this)) {
+            fabGroup.setElevation(0f);
+            if (unfreezeFab != null) {
+                unfreezeFab.setElevation(0f);
+            }
+        }
+        // 「透明度」档位照常压在玻璃底板上（2.10.40 口径）：滑块改动时 applySurface 只压
+        // 当时那份背景，底板一重建就被不透明重铺抹掉——默认皮肤下最明显（调到全透明背景不消失）。
+        // 玻璃家族（含默认）每次重建后都按档位重压一次；流光的色光底保持固定，
+        // 压 alpha 会把色光几乎压没，看着像没渲染。
+        if (Skin.treasure(this)) {
+            int pct = prefs().getInt(panelMode ? lk(KEY_FAB_SURFACE) : KEY_FULL_FAB_SURFACE,
+                    panelMode ? PANEL_FAB_SURFACE_DEFAULT : FULL_FAB_SURFACE_DEFAULT);
+            applySurface(fabGroup, pct);
+            applySurface(unfreezeFab, pct);
+        }
+        // -2 标记当前是玻璃底，切回默认时 applyFabBackdrop 会按主题底恢复
         fabPlateKey = -2;
+    }
+
+    /**
+     * 按钮底板按皮肤取色：光影走 GlassBg 的冷调柔光 + 减浓玻璃盖面，
+     * 流光走原来的液态色光。每次都要新建一份——同一个 Drawable 实例挂两个 View 会抢 bounds。
+     */
+    private android.graphics.drawable.Drawable fabLayerBg(float radius) {
+        boolean night = Skin.night(this);
+        if (Skin.liquidGlass(this)) {
+            return Ui.liquidGlassFabBg(this, night, radius);
+        }
+        if (Skin.glassFamily(this) >= 0) {
+            // 光影 / 冰霜 / 深海 / 典藏：同一套玻璃按钮底，配色在 Ui / GlassPane 内部按皮肤分发
+            return Ui.glassFabBg(this, night, radius);
+        }
+        if (Skin.liquid(this)) {
+            return Ui.liquidLayerBg(this, night, Ui.liquidGlassPct(this, night), radius);
+        }
+        // 兜底：非玻璃皮肤本该走主题圆底，真到这儿也不会画出色光层
+        android.graphics.drawable.Drawable d =
+                getResources().getDrawable(R.drawable.bg_fab_freeze, getTheme());
+        return d == null ? null : d.mutate();
     }
 
     /** 液态皮肤的玻璃面板：半屏做上圆角、弹窗四角全圆；液态色光垫底，不靠窗口透出。 */
     private android.graphics.drawable.Drawable liquidGlassBg(boolean panel) {
+        if (Skin.liquidGlass(this)) {
+            // 光晕：半屏面板同用模糊壁纸 + 光影式细边，上圆角交给 outline 裁剪
+            return Ui.liquidGlassLayerBg(this, Skin.night(this),
+                    Ui.dp(this, panel ? 20 : 16));
+        }
         boolean night = Skin.night(this);
         float radius = Ui.dp(this, panel ? 20 : 16);
         android.graphics.drawable.Drawable layer =
@@ -2595,7 +2713,7 @@ public class FreezeListActivity extends BaseActivity {
         }
         try {
             android.view.WindowManager.LayoutParams attrs = w.getAttributes();
-            if (pct <= 0 || Skin.liquid(this)) {
+            if (pct <= 0 || hidesTuningRows()) {
                 w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
                 attrs.setBlurBehindRadius(0);
             } else {
@@ -2608,17 +2726,18 @@ public class FreezeListActivity extends BaseActivity {
     }
 
     /**
-     * 流光开启时限制刷新率：性能 60Hz，省电 30Hz。
-     * 色光本身是慢速漂移，30Hz 足够；列表滑动只在省电模式下略降帧，用户可切回性能。
+     * 有「性能 / 省电」档的皮肤（流光 / 光影 / 光晕）限制刷新率：性能 60Hz，省电 30Hz。
+     * 流光 / 光影的色光是慢速漂移，30Hz 足够；光晕静态不跑表，省电档同样降帧减少
+     * 列表滑动时的合成开销。默认与经典是纯静态底，按系统默认帧率走。
      */
-    private void applyLiquidFrameRate(boolean liquid) {
+    private void applyLiquidFrameRate() {
         try {
             android.view.Window w = getWindow();
             android.view.WindowManager.LayoutParams attrs = w.getAttributes();
             float rate = 0f;
-            // 只有真流光才限制刷新率；经典是静态底，按系统默认帧率走
-            if (liquid && Skin.liquid(this)) {
-                rate = Skin.liquidLowPower(this) ? 30f : 60f;
+            // 只有有这一档的皮肤才限制刷新率；默认与经典按系统默认帧率走
+            if (Skin.powerApplicable(this)) {
+                rate = Skin.lowPower(this) ? 30f : 60f;
             }
             attrs.preferredRefreshRate = rate;
             w.setAttributes(attrs);
@@ -2740,7 +2859,7 @@ public class FreezeListActivity extends BaseActivity {
             // 流光仍按色光整页铺满，不跟着这一档走
             View pageBg = ((ViewGroup) getWindow().getDecorView()).findViewWithTag("liquid_page_bg");
             if (pageBg != null) {
-                pageBg.setAlpha(Skin.liquid(this) ? 1f : alpha / 255f);
+                pageBg.setAlpha(hidesTuningRows() ? 1f : alpha / 255f);
             }
             return;
         }
@@ -2810,23 +2929,32 @@ public class FreezeListActivity extends BaseActivity {
         Skin.set(this, which);
         TextView label = state != null ? state : skinStateView;
         if (label != null) {
-            label.setText(Skin.name(which));
+            label.setText(Skin.isSoftGlow(which) ? "柔光" : Skin.name(which));
         }
-        // 色光风格/流光形态/流光性能是流光专属，经典下不显示
+        // 色光风格 / 流光形态只有流光有；柔光色彩风格只有柔光组有
+        // 「性能 / 省电」给流光 / 柔光组 / 典藏
         boolean liquidOnly = which == Skin.LIQUID;
+        boolean softGlow = Skin.isSoftGlow(which);
+        boolean powerVisible = Skin.powerApplicable(this);
         if (liquidThemeRow != null) {
             liquidThemeRow.setVisibility(liquidOnly ? View.VISIBLE : View.GONE);
         }
         if (liquidShapeRow != null) {
             liquidShapeRow.setVisibility(liquidOnly ? View.VISIBLE : View.GONE);
         }
-        if (liquidPowerRow != null) {
-            liquidPowerRow.setVisibility(liquidOnly ? View.VISIBLE : View.GONE);
+        if (softGlowStyleRow != null) {
+            softGlowStyleRow.setVisibility(softGlow ? View.VISIBLE : View.GONE);
+            if (softGlow && softGlowStyleState != null) {
+                softGlowStyleState.setText(Skin.SOFT_GLOW_NAMES[Skin.softGlowVariant(this)]);
+            }
         }
-        // 流光与默认（浅灰白底）都忽略自定义壁纸：壁纸相关行跟着皮肤切显隐
-        applyLiquidWallpaperRows(which == Skin.LIQUID || which == Skin.CLASSIC);
+        if (liquidPowerRow != null) {
+            liquidPowerRow.setVisibility(powerVisible ? View.VISIBLE : View.GONE);
+        }
+        // 自定义壁纸只在流光下隐藏；默认 / 经典 / 黑白 / 柔光都显示
+        applyLiquidWallpaperRows(hidesTuningRows());
         // 全屏列表背景透明度 / 全屏外模糊 / 设置页与快面板透明度：只有流光收起
-        applyLiquidOpacityRows(which == Skin.LIQUID);
+        applyLiquidOpacityRows(hidesTuningRows());
         // 切皮肤后整页底板的 alpha 口径变了（默认皮肤那层静止底也能被透明度调），重刷一遍
         applyFullscreenSurface();
         applyWallpaperBackground();
@@ -2855,7 +2983,7 @@ public class FreezeListActivity extends BaseActivity {
                 v.setVisibility(liquid ? View.GONE : View.VISIBLE);
             }
         }
-        applyLiquidFrameRate(liquid);
+        applyLiquidFrameRate();
         applyWindowBlur(getWindow(), fullBlurPct());
     }
 
@@ -2872,17 +3000,38 @@ public class FreezeListActivity extends BaseActivity {
         refreshFullBlurRow();
     }
 
-    /** 主题皮肤选择：默认 / 流光 / 经典（默认置顶）。 */
+    /** 主题皮肤选择：默认 / 经典 / 黑白 / 柔光 / 流光（默认置顶）。柔光组内保持当前变体。 */
     private void showSkinPickerDialog(final TextView state) {
-        showRadioChoiceDialog("主题皮肤",
-                "默认：浅灰白的静态浅色底，深浅色自动配套，完全静止不耗电。\n"
-                        + "流光：流动色光铺满页面与所有弹窗，动效很轻，静止时几乎不耗电。\n"
-                        + "经典：纯色底或自定义壁纸，可单独调壁纸模糊。",
-                Skin.PICKER_NAMES, null,
+        showRadioChoiceDialog("主题皮肤", Skin.PICKER_NAMES, null,
                 Skin.indexOf(Skin.get(this)),
                 (dialog, which) -> {
                     dialog.dismiss();
-                    applySkin(Skin.at(which), state);
+                    int newSkin;
+                    if (which == 3) {
+                        // 柔光行（PICKER_NAMES 下标 3）：已在组内则保持当前变体，否则默认光晕
+                        int cur = Skin.get(this);
+                        newSkin = Skin.isSoftGlow(cur) ? cur : Skin.LIQUID_GLASS;
+                    } else {
+                        newSkin = Skin.at(which);
+                    }
+                    applySkin(newSkin, state);
+                });
+    }
+
+    /** 柔光色彩风格选择：光晕 / 光影 / 冰霜 / 深海。 */
+    private void showSoftGlowStylePickerDialog() {
+        showRadioChoiceDialog("色彩风格",
+                "选择柔光的配色风格，切换后页面与所有弹窗立即生效。",
+                Skin.SOFT_GLOW_NAMES, null,
+                Skin.softGlowVariant(this),
+                (dialog, which) -> {
+                    dialog.dismiss();
+                    Skin.setSoftGlowVariant(FreezeListActivity.this, which);
+                    if (softGlowStyleState != null) {
+                        softGlowStyleState.setText(Skin.SOFT_GLOW_NAMES[which]);
+                    }
+                    applySkin(Skin.get(this), skinStateView);
+                    LiquidBgDrawable.refreshAllThemes();
                 });
     }
 
@@ -2928,11 +3077,15 @@ public class FreezeListActivity extends BaseActivity {
         return power == Skin.POWER_SAVER ? "省电" : "性能";
     }
 
-    /** 流光性能：性能 = 色光正常漂移；省电 = 色光静止，减少重绘与耗电。 */
+    /**
+     * 性能 / 省电：流光、光影、光晕、冰霜、深海五款共用。
+     * 性能 = 色光正常流动 / 光晕保留模糊壁纸玻璃；省电 = 色光静止 / 光晕改纯色渐变底，
+     * 跳过壁纸采样与缩放，并降刷新率，减少重绘与耗电。
+     */
     private void showLiquidPowerPickerDialog() {
         int cur = Skin.liquidPower(this) == Skin.POWER_SAVER ? 1 : 0;
-        showRadioChoiceDialog("流光性能",
-                "性能：色光正常漂移；省电：色光静止，更省电。",
+        showRadioChoiceDialog("性能 / 省电",
+                "性能：完整效果；省电：停止色光 / 光晕改纯色底并降帧，更省电。五款皮肤共用这一档。",
                 new String[]{"性能", "省电"}, null, cur,
                 (dialog, which) -> {
                     dialog.dismiss();
@@ -2941,8 +3094,8 @@ public class FreezeListActivity extends BaseActivity {
                     if (liquidPowerState != null) {
                         liquidPowerState.setText(liquidPowerName(Skin.liquidPower(this)));
                     }
-                    // 页面色光层立即生效（省电停表，性能重新起步）
-                    applyLiquidFrameRate(Skin.liquid(this));
+                    // 页面色光层立即生效（省电停表 / 光晕停壁纸采样，性能重新起步）
+                    applyLiquidFrameRate();
                     View pageBg = getWindow().getDecorView().findViewWithTag("liquid_page_bg");
                     if (pageBg != null) {
                         pageBg.invalidate();
@@ -4485,6 +4638,17 @@ public class FreezeListActivity extends BaseActivity {
                 }
             });
         }
+        // 独立弹窗（关于凚 / 更新日志 / 致谢 / 备份 / 恢复）：重建后按原入口重开，
+        // 等设置页那一帧先落定（这些卡片都挂在设置页之上），再叠回最上层
+        if (infoDialogReopenKey != null) {
+            final String key = infoDialogReopenKey;
+            infoDialogReopenKey = null;
+            getWindow().getDecorView().postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed() && infoDialog == null) {
+                    reopenInfoDialog(key);
+                }
+            }, 120);
+        }
         // 快面板也是重建后被系统丢掉的浮层：原来开着就按同样的展开态重开
         if (quickPanelReopenPending) {
             quickPanelReopenPending = false;
@@ -4532,9 +4696,9 @@ public class FreezeListActivity extends BaseActivity {
         // 落盘的名单本来就是空的（首次安装 / 清空过）：先把空态摆到该在的位置再扫描。
         // reload() 是异步的，等它回来才 render 会让首帧是一片空白，
         // 弹窗关掉的瞬间空态才「跳」出来；有应用时这里什么都不做，不会闪。
+        // 全屏统一走 setEmptyStateShown：定位完成前不显示，避免首帧画错位置再跳。
         if (emptyState != null && savedOrder().isEmpty()) {
-            emptyState.setVisibility(View.VISIBLE);
-            centerEmptyStateInList();
+            setEmptyStateShown(true);
         }
         // 每次回到页面都重新读一次系统真值
         reload();        // 半屏面板和全屏列表是两个 Activity 实例，共用同一份偏好：
@@ -6868,9 +7032,32 @@ public class FreezeListActivity extends BaseActivity {
     /** 首次引导卡片统一锁死：返回键、弹窗外、空白区域都关不掉，只有选模式才关闭。 */
     private void lockModeOnboardingCard(AlertDialog d) {
         modeOnboardingDialog = d;
+        onboardingHidesEmpty = true;
+        if (emptyState != null && emptyState.getVisibility() == View.VISIBLE) {
+            onboardingEmptyWanted = true;
+            emptyState.setVisibility(View.INVISIBLE);
+        }
         d.setCancelable(false);
         d.setCanceledOnTouchOutside(false);
-        Ui.roundAlertDialog(d);
+        // 不能再调 Ui.roundAlertDialog(d)：它会 applyDialogBg(panel) 给 panel 容器重新铺底，
+        // compactOnboardingCard 里已经把 panel 清成透明只留卡片自己的底，再铺一次就在卡片外多一圈「白壳」
+        // （浅色下 panel 底比页面亮，看得特别明显；深色下两者接近所以不显）。
+        // 这里只做兜底：万一 panel 被重新铺了底，再清一次。
+        android.view.Window dw = d.getWindow();
+        if (dw != null) {
+            dw.setDimAmount(0f);
+            dw.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                    android.graphics.Color.TRANSPARENT));
+            View decor = dw.getDecorView();
+            View content = decor == null ? null : decor.findViewById(android.R.id.content);
+            if (content instanceof ViewGroup && ((ViewGroup) content).getChildCount() > 0) {
+                View panel = ((ViewGroup) content).getChildAt(0);
+                View card = decor.findViewWithTag("compact_card");
+                if (panel != null && panel != card) {
+                    panel.setBackground(null);
+                }
+            }
+        }
     }
 
     /** 不重建 Activity 地切深浅色时，把卡片底色、标题/正文/按钮色按新主题重刷。 */
@@ -6889,9 +7076,88 @@ public class FreezeListActivity extends BaseActivity {
         refreshCompactCardText(decor);
     }
 
+    /**
+     * 首次引导卡片底（玻璃家族 / 光晕）：与设置页、快面板同一套画法——
+     * 「页面同色渐变 + 1dp 边缘高光描边」。区别只在渐变的取色：
+     * 设置页面板很高，直接把顶色→底色整段压进去就和页面基本齐平；
+     * 引导卡片只有一百多 dp，整段压进去会「上偏亮、下偏暗」。
+     * 所以这里按卡片在页面上的实际位置给页面渐变取样，
+     * 卡片与身后页面逐点同色，只靠描边和柔影勾出轮廓。
+     */
+    private void applyOnboardingCardBg(View card) {
+        boolean night = Skin.night(this);
+        int family = Skin.glassFamily(this);
+        int baseTop = family >= 0 ? GlassPalettes.bgTop(family, night)
+                : LiquidGlassBg.bgTop(night);
+        int baseBottom = family >= 0 ? GlassPalettes.bgBottom(family, night)
+                : LiquidGlassBg.bgBottom(night);
+        int stroke = family >= 0 ? GlassPalettes.paneStroke(family, night)
+                : LiquidGlassBg.strokeTop(night);
+        int top = baseTop;
+        int bottom = baseBottom;
+        if (baseTop != baseBottom && card.getWidth() > 0 && card.getHeight() > 0) {
+            View decor = getWindow().getDecorView();
+            View pageBg = decor instanceof ViewGroup
+                    ? ((ViewGroup) decor).findViewWithTag("liquid_page_bg") : null;
+            if (pageBg instanceof LiquidBgView && pageBg.getHeight() > 0) {
+                int[] p = new int[2];
+                pageBg.getLocationOnScreen(p);
+                int[] c = new int[2];
+                card.getLocationOnScreen(c);
+                float left = c[0] - p[0];
+                float topY = c[1] - p[1];
+                float right = left + card.getWidth();
+                float bottomY = topY + card.getHeight();
+                LiquidBgView page = (LiquidBgView) pageBg;
+                float tTop = (page.gradientFraction(left, topY)
+                        + page.gradientFraction(right, topY)) / 2f;
+                float tBottom = (page.gradientFraction(left, bottomY)
+                        + page.gradientFraction(right, bottomY)) / 2f;
+                top = lerpColor(baseTop, baseBottom, tTop);
+                bottom = lerpColor(baseTop, baseBottom, tBottom);
+            }
+        }
+        final float radius = Ui.promptRadius(this);
+        android.graphics.drawable.GradientDrawable gd =
+                new android.graphics.drawable.GradientDrawable();
+        gd.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        gd.setCornerRadius(radius);
+        if (top == bottom) {
+            gd.setColor(top);
+        } else {
+            gd.setColors(new int[]{top, bottom});
+            gd.setOrientation(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM);
+        }
+        gd.setStroke(Math.max(1, Math.round(getResources().getDisplayMetrics().density)), stroke);
+        card.setBackground(gd);
+        card.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, android.graphics.Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+            }
+        });
+        card.setClipToOutline(true);
+    }
+
+    /** 两个 ARGB 颜色按比例线性插值（t 自动夹到 0~1）。 */
+    private static int lerpColor(int a, int b, float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        int inv = Math.round((1f - t) * 256);
+        int k = Math.round(t * 256);
+        return android.graphics.Color.argb(
+                (android.graphics.Color.alpha(a) * inv + android.graphics.Color.alpha(b) * k) >> 8,
+                (android.graphics.Color.red(a) * inv + android.graphics.Color.red(b) * k) >> 8,
+                (android.graphics.Color.green(a) * inv + android.graphics.Color.green(b) * k) >> 8,
+                (android.graphics.Color.blue(a) * inv + android.graphics.Color.blue(b) * k) >> 8);
+    }
+
     /** 深浅色原地切换：不用系统缓存的旧 drawable，按当前资源重新生成卡片圆角底。 */
     private void applyFreshCompactCardBg(View card) {
         if (card == null) {
+            return;
+        }
+        if (Skin.glassLike(this)) {
+            applyOnboardingCardBg(card);
             return;
         }
         if (Skin.flowing(this)) {
@@ -6943,6 +7209,26 @@ public class FreezeListActivity extends BaseActivity {
         modeOnboardingUiStep = 0;
         modeOnboardingUiOfferIcon = false;
         modeOnboardingDialog = null;
+        restoreEmptyStateAfterOnboarding();
+    }
+
+    /** 引导结束：解除空态压制；期间名单一直是空的话，按正常流程把空态定位后亮出来。 */
+    private void restoreEmptyStateAfterOnboarding() {
+        if (!onboardingHidesEmpty) {
+            return;
+        }
+        onboardingHidesEmpty = false;
+        boolean wanted = onboardingEmptyWanted;
+        onboardingEmptyWanted = false;
+        if (wanted && emptyState != null) {
+            // 等卡片这帧收掉再亮，避免空态和卡片同帧重叠
+            emptyState.post(() -> {
+                if (!onboardingHidesEmpty && emptyState != null
+                        && emptyState.getVisibility() != View.GONE) {
+                    setEmptyStateShown(true);
+                }
+            });
+        }
     }
 
     /** 首次引导只落模式，避免与「切普通模式统一转换」弹窗重复；Root/Shizuku 再接桌面图标模式。 */
@@ -7041,7 +7327,7 @@ public class FreezeListActivity extends BaseActivity {
         // 透明度按用户档位走（2.10.29 口径，默认 60% → 通透），不再强制 255 实心。
         // 只在「没有自定义壁纸、也不是流光」时套主题圆底：否则会把壁纸磨砂底 / 流光玻璃底覆盖掉。
         // 经典皮肤与默认同款按钮，也走这条。
-        if (!Skin.liquid(this) && wallpaperBitmap == null) {
+        if (!fabUsesGlass() && wallpaperBitmap == null) {
             if (fabGroup != null) {
                 fabGroup.setBackgroundResource(R.drawable.bg_fab_freeze);
             }
@@ -7069,6 +7355,7 @@ public class FreezeListActivity extends BaseActivity {
 
         TextView body = new TextView(this);
         body.setText(styledHintBody("「全局美化同步」\n"
+                + "·全局美化同步：开启后，全屏/半屏，共用部分设置项；\n"
                 + "·首次开启：以当前列表数据同步。\n"
                 + "·同步项：主题界面、列表图标、界面透明度、底部冻结按钮、隐藏标签文字、显示应用名称。"));
         body.setTextSize(12);
@@ -8233,8 +8520,9 @@ public class FreezeListActivity extends BaseActivity {
             // 空态「晚一拍冒出来」（弹窗关掉的瞬间才跳到位）。items 是同步读盘得到的，
             // 真有应用时 shown 自然不空，也不会误闪。
             boolean showEmpty = shown.isEmpty();
-            emptyState.setVisibility(showEmpty ? View.VISIBLE : View.GONE);
-            centerEmptyStateInList();
+            setEmptyStateShown(showEmpty);
+            // 不再外层重复调 centerEmptyStateInList——setEmptyStateShown 内部已调，
+            // 重复调会在 reveal 后再改 translationY 造成位置跳变
         }
         syncSpanCount();
         if (gridAdapter != null) {
@@ -8253,18 +8541,24 @@ public class FreezeListActivity extends BaseActivity {
     /**
      * 全屏空态：把「名单为空」整块在列表可视区里垂直居中。
      * 列表可视区 = 宫格容器去掉底部 54dp 底栏，而不是整屏，避免看起来偏高。
+     *
+     * <p>半屏→全屏切换（以及冷启动）时，空态不允许「先出现在页面正中、
+     * 下一帧再跳到列表区」：位置没算好之前保持 INVISIBLE（空态不可见时
+     * 不挡点击，页面本来就是空的），算好 translationY 再一次性揭晓，
+     * 视觉上就是直接固定在该在的位置。
      */
     private void centerEmptyStateInList() {
         if (emptyState == null) {
             return;
         }
         // 首帧布局还没完成时算不出列表区中心：挂一次全局布局回调，
-        // 之后每次布局（换形态、改列数、软键盘、深浅色重建）都重新对齐，
-        // 避免空态先画在页面正中、过一帧再「跳」到列表区。
+        // 之后每次布局（换形态、改列数、软键盘、深浅色重建）都重新对齐
         if (!emptyCenterHooked && grid != null) {
             emptyCenterHooked = true;
             grid.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
-                if (emptyState != null && emptyState.getVisibility() == View.VISIBLE) {
+                // 只在首次定位阶段（emptyShowPending）重算；定位完成后锁定位置，
+                // 后续布局变化不再改 translationY，避免空态跳动
+                if (emptyState != null && emptyShowPending) {
                     centerEmptyStateInList();
                 }
             });
@@ -8272,6 +8566,7 @@ public class FreezeListActivity extends BaseActivity {
         if (panelMode || grid == null || !(grid.getParent() instanceof View)) {
             // 半屏布局里空态本来就在宫格容器内居中，不需要偏移
             emptyState.setTranslationY(0);
+            revealEmptyState();
             return;
         }
         View listBox = (View) grid.getParent();
@@ -8284,7 +8579,8 @@ public class FreezeListActivity extends BaseActivity {
         int rootTop = loc[1];
         int rootH = root.getHeight();
         if (rootH <= 0 || listBox.getHeight() <= 0) {
-            // 首次 render 可能还没完成布局，等这一帧结束再算一次
+            // 首次 render 可能还没完成布局，等这一帧结束再算一次；
+            // 在算出来之前保持隐藏，不让空态先冒在页面正中
             emptyState.post(this::centerEmptyStateInList);
             return;
         }
@@ -8293,7 +8589,80 @@ public class FreezeListActivity extends BaseActivity {
         int bottom = top + listBox.getHeight() - Ui.dp(this, 54);
         // 视觉上比列表正中略靠上一点
         int listCenter = (top + bottom) / 2 - Ui.dp(this, 20);
-        emptyState.setTranslationY(listCenter - rootH / 2f);
+        float ty = listCenter - rootH / 2f;
+        sEmptyTy = ty;
+        android.content.res.Configuration cfg = getResources().getConfiguration();
+        sEmptyOrientation = cfg.orientation;
+        sEmptyWidthDp = cfg.screenWidthDp;
+        sEmptyHeightDp = cfg.screenHeightDp;
+        emptyState.setTranslationY(ty);
+        revealEmptyState();
+    }
+
+    /** 空态定位完成：按需把它亮出来（半屏直接亮，全屏在第一次定位完成后亮）。 */
+    private void revealEmptyState() {
+        emptyPlaced = true;
+        if (emptyShowPending) {
+            emptyShowPending = false;
+            if (emptyState != null) {
+                emptyState.setVisibility(onboardingHidesEmpty ? View.INVISIBLE : View.VISIBLE);
+            }
+        }
+    }
+
+    /**
+     * 空态的统一显示入口：全屏第一次显示前先等定位（{@link #centerEmptyStateInList()}），
+     * 避免半屏切全屏时空态先画在页面正中、过一帧再「往上跳」到列表区。
+     */
+    private void setEmptyStateShown(boolean show) {
+        if (emptyState == null) {
+            return;
+        }
+        if (show && onboardingHidesEmpty) {
+            // 首次引导卡片在前面：空态保持占位但不画，等引导结束再按正常流程定位揭晓
+            emptyShowPending = false;
+            onboardingEmptyWanted = true;
+            emptyState.setVisibility(View.INVISIBLE);
+            return;
+        }
+        if (!show) {
+            emptyShowPending = false;
+            onboardingEmptyWanted = false;
+            emptyState.setVisibility(View.GONE);
+            return;
+        }
+        if (panelMode) {
+            // 半屏布局空态本身就在宫格容器内居中：直接显示，无需等定位
+            emptyState.setVisibility(View.VISIBLE);
+        } else {
+            // 切深浅色会重建 Activity：几何没变就复用上次定位好的坐标，直接保持可见。
+            // 不复用就会再走一遍「INVISIBLE → 定位 → 揭晓」，重建那一帧空态会消失一下
+            // 或位置微动，看起来就是「名单为空」整块跳了一下。
+            if (emptyTyValidForConfig()) {
+                emptyState.setTranslationY(sEmptyTy);
+                emptyState.setVisibility(View.VISIBLE);
+                emptyPlaced = true;
+                emptyShowPending = false;
+                return;
+            }
+            // 全屏第一次显示：geometry 已就绪时同帧完成，无感知；
+            // 没就绪（刚进全屏 / 换了屏幕形态）时等布局回调，
+            // 避免空态先画在页面正中再跳到列表区
+            emptyShowPending = true;
+            emptyState.setVisibility(View.INVISIBLE);
+            centerEmptyStateInList();
+        }
+    }
+
+    /** 缓存的空态坐标是否仍适用：屏幕方向 / 宽高 dp 没变（切深浅不影响这三个值）。 */
+    private boolean emptyTyValidForConfig() {
+        if (Float.isNaN(sEmptyTy)) {
+            return false;
+        }
+        android.content.res.Configuration cfg = getResources().getConfiguration();
+        return cfg.orientation == sEmptyOrientation
+                && cfg.screenWidthDp == sEmptyWidthDp
+                && cfg.screenHeightDp == sEmptyHeightDp;
     }
 
     private void updateCount(List<Item> shown) {
@@ -12174,8 +12543,8 @@ public class FreezeListActivity extends BaseActivity {
         btn.setPadding(pad, pad, pad, pad);
         // 流光的玻璃底圆角按直径算，尺寸一变就得按新直径重建一次，否则仍按旧半径画
         // 经典/默认是形状圆底，会随 View 尺寸自适应，不用重建
-        if (Skin.liquid(this)) {
-            applyLiquidFabBackdrop();
+        if (fabUsesGlass()) {
+            applyFlowingFabBackdrop();
         }
     }
 
@@ -12514,7 +12883,7 @@ public class FreezeListActivity extends BaseActivity {
         }
         stopFreezeSpin();
         // 切深浅色会重建 Activity：先把「设置页开着 + 滚到哪」记下来，重建完再打开
-        if (isChangingConfigurations() && settingsDialog != null) {
+        if (isChangingConfigurations() && settingsDialog != null && settingsDialog.isShowing()) {
             settingsReopenPending = true;
             settingsReopenScrollY = settingsScrollView == null
                     ? 0 : settingsScrollView.getScrollY();
@@ -12526,6 +12895,16 @@ public class FreezeListActivity extends BaseActivity {
                     && quickPanelDialog.getWindow().getAttributes().height
                     > openDialogHeightPx();
         }
+        // 独立弹窗（关于凚 / 更新日志 / 致谢 / 备份 / 恢复）同样是 Dialog：记下入口，
+        // 重建完按原来的卡片重开，否则切换深浅就是「弹窗直接消失」
+        if (isChangingConfigurations() && infoDialogKey != null) {
+            infoDialogReopenKey = infoDialogKey;
+        }
+        if (!isChangingConfigurations()) {
+            infoDialogReopenKey = null;
+        }
+        infoDialog = null;
+        infoDialogKey = null;
         // 首次引导：配置重建保留静态步骤，正常退出则清掉，避免下次启动残留
         if (!isChangingConfigurations()) {
             modeOnboardingUiStep = 0;
@@ -14845,8 +15224,9 @@ public class FreezeListActivity extends BaseActivity {
                     row.setTouchDelegate(new android.view.TouchDelegate(touch, sortBtn));
                 });
                 final float[] downRaw = new float[2];
-                final long[] downAt = new long[2];
                 final boolean[] dragging = new boolean[2];
+                final int[] curIndex = new int[1];
+                final Runnable[] armDrag = new Runnable[1];
                 // 触发拖动时的反馈：整行浮起 + 淡蓝底 + 手柄变蓝 + 震动，明确表示「现在可以拖」
                 final android.graphics.drawable.GradientDrawable dragBg =
                         new android.graphics.drawable.GradientDrawable();
@@ -14856,38 +15236,82 @@ public class FreezeListActivity extends BaseActivity {
                         ColorStateList.valueOf(getColor(R.color.text_secondary));
                 final ColorStateList sortTintActive =
                         ColorStateList.valueOf(getColor(R.color.blue));
+                // 进入拖动：高亮与震动同时出现（按住不动也立刻触发，不等第一个 MOVE）
+                armDrag[0] = () -> {
+                    if (dragging[0]) {
+                        return;
+                    }
+                    dragging[0] = true;
+                    curIndex[0] = tabs.indexOf(t);
+                    row.setAlpha(1f);
+                    row.setElevation(Ui.dp(this, 6));
+                    row.setBackground(dragBg);
+                    sortBtn.setImageTintList(sortTintActive);
+                    // 忽略系统「触感反馈」开关：排序触发必须有这一下震动（与标签滑动同口径）
+                    row.performHapticFeedback(
+                            android.view.HapticFeedbackConstants.LONG_PRESS,
+                            android.view.HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                };
                 sortBtn.setOnTouchListener((v, ev) -> {
                     switch (ev.getActionMasked()) {
                         case android.view.MotionEvent.ACTION_DOWN:
                             downRaw[0] = ev.getRawY();
-                            downAt[0] = ev.getEventTime();
                             dragging[0] = false;
                             // 按住排序手柄时别再让外层 ScrollView 抢走滑动，否则拖动会变成滚页面
                             ViewParent vpSort = v.getParent();
                             if (vpSort != null) {
                                 vpSort.requestDisallowInterceptTouchEvent(true);
                             }
+                            // 长按判定走计时器：按住不动 180ms 也立刻高亮 + 震动，
+                            // 不再依赖 MOVE 事件（之前必须手指动了才出高亮，观感就是「很慢」）
+                            v.postDelayed(armDrag[0], 180);
                             return true;
                         case android.view.MotionEvent.ACTION_MOVE: {
                             if (!dragging[0]
-                                    && (ev.getEventTime() - downAt[0] > 220
-                                    || Math.abs(ev.getRawY() - downRaw[0]) > Ui.dp(this, 6))) {
-                                dragging[0] = true;
-                                row.setAlpha(1f);
-                                row.setElevation(Ui.dp(this, 6));
-                                row.setBackground(dragBg);
-                                sortBtn.setImageTintList(sortTintActive);
-                                row.performHapticFeedback(
-                                        android.view.HapticFeedbackConstants.LONG_PRESS);
+                                    && Math.abs(ev.getRawY() - downRaw[0]) > Ui.dp(this, 6)) {
+                                // 按住直接拖：不等计时器，立刻进入拖动
+                                v.removeCallbacks(armDrag[0]);
+                                armDrag[0].run();
                             }
                             if (dragging[0]) {
-                                row.setTranslationY(ev.getRawY() - downRaw[0]);
+                                float dy = ev.getRawY() - downRaw[0];
+                                int rowH = row.getHeight() > 0
+                                        ? row.getHeight() : Ui.dp(this, 32);
+                                // 实时换位：被拖行越过相邻行中线，就让中间那些行立刻让位，
+                                // 看起来位置已经是新的了，而不是松手才跳
+                                int from = tabs.indexOf(t);
+                                int shift = Math.round(dy / rowH);
+                                int to = Math.max(0, Math.min(tabs.size() - 1, from + shift));
+                                if (to != curIndex[0]) {
+                                    curIndex[0] = to;
+                                    // 被拖行不参与位移；其余行各让一格：夹在 from 与 to 之间的行
+                                    // 分别上移/下移一行的高度
+                                    for (int i = 0; i < tabList.getChildCount(); i++) {
+                                        View child = tabList.getChildAt(i);
+                                        float off = 0f;
+                                        if (i != from) {
+                                            if (to > from && i > from && i <= to) {
+                                                off = -rowH;
+                                            } else if (to < from && i >= to && i < from) {
+                                                off = rowH;
+                                            }
+                                        }
+                                        if (child.getTranslationY() != off) {
+                                            child.setTranslationY(off);
+                                        }
+                                    }
+                                }
+                                row.setTranslationY(dy);
                             }
                             return true;
                         }
                         case android.view.MotionEvent.ACTION_UP:
                         case android.view.MotionEvent.ACTION_CANCEL: {
-                            row.setTranslationY(0);
+                            v.removeCallbacks(armDrag[0]);
+                            // 清掉所有行的让位位移（被拖行也回位），再按最终顺序重建
+                            for (int i = 0; i < tabList.getChildCount(); i++) {
+                                tabList.getChildAt(i).setTranslationY(0);
+                            }
                             row.setAlpha(1f);
                             row.setElevation(0);
                             row.setBackground(null);
@@ -14897,15 +15321,10 @@ public class FreezeListActivity extends BaseActivity {
                                 vpUp.requestDisallowInterceptTouchEvent(false);
                             }
                             if (dragging[0]) {
-                                float dy = ev.getRawY() - downRaw[0];
-                                int rowH = row.getHeight() > 0
-                                        ? row.getHeight() : Ui.dp(this, 32);
-                                int shift = Math.round(dy / rowH);
+                                dragging[0] = false;
                                 final int from = tabs.indexOf(t);
-                                final int to = Math.max(0,
-                                        Math.min(tabs.size() - 1, from + shift));
-                                // 手势结束后再改数据和重建行：不能在触摸回调里直接移除
-                                // 当前正被按住的这一行，否则会在下次绘制时闪退
+                                final int to = curIndex[0];
+                                // 手势结束后再改数据：不能在触摸回调里直接移除当前按住的视图
                                 sortBtn.post(() -> {
                                     if (to != from) {
                                         tabs.add(to, tabs.remove(from));
@@ -15158,8 +15577,8 @@ public class FreezeListActivity extends BaseActivity {
         fabAlphaRow.addView(fabAlphaLabel);
         fabAlphaRow.addView(fabAlphaBar);
         // 流光皮肤下底板由玻璃层决定，这条透明度滑块不再有任何效果，直接不显示
-        // 经典皮肤与默认同款按钮，滑块照常可用
-        fabAlphaRow.setVisibility(wallpaperBitmap == null && !Skin.liquid(this)
+        // 默认（典藏）/ 经典 / 黑白 / 柔光同款按钮，滑块照常可用且可见
+        fabAlphaRow.setVisibility(wallpaperBitmap == null && !hidesTuningRows()
                 ? View.VISIBLE : View.GONE);
         fabAlphaSection = fabAlphaRow;
         fabBody.addView(fabAlphaRow);
@@ -15611,7 +16030,7 @@ public class FreezeListActivity extends BaseActivity {
         skinState.setTextSize(12);
         skinState.setTextColor(getColor(R.color.text_secondary));
         skinState.setGravity(Gravity.END);
-        skinState.setText(Skin.name(this));
+        skinState.setText(Skin.pickerName(this));
         LinearLayout skinRow = new LinearLayout(this);
         skinRow.setOrientation(LinearLayout.HORIZONTAL);
         skinRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -15674,7 +16093,30 @@ public class FreezeListActivity extends BaseActivity {
         liquidShapeRow.setOnClickListener(v -> showLiquidShapePickerDialog());
         liquidShapeRow.setVisibility(Skin.liquid(this) ? View.VISIBLE : View.GONE);
         wpBody.addView(liquidShapeRow);
-        // 流光性能：同样只在流光下显示；省电 = 色光静止，性能 = 正常漂移
+        // 柔光色彩风格：选柔光组才显示，光晕/光影/冰霜/深海
+        softGlowStyleState = new TextView(this);
+        softGlowStyleState.setTextSize(12);
+        softGlowStyleState.setTextColor(getColor(R.color.text_secondary));
+        softGlowStyleState.setGravity(Gravity.END);
+        softGlowStyleState.setText(Skin.SOFT_GLOW_NAMES[Skin.softGlowVariant(this)]);
+        softGlowStyleRow = new LinearLayout(this);
+        softGlowStyleRow.setOrientation(LinearLayout.HORIZONTAL);
+        softGlowStyleRow.setGravity(Gravity.CENTER_VERTICAL);
+        softGlowStyleRow.setPadding(Ui.dp(this, 42), Ui.dp(this, 9), 0, Ui.dp(this, 9));
+        softGlowStyleRow.setTag("ok_raw");
+        softGlowStyleRow.setClickable(true);
+        TextView softGlowLabel = new TextView(this);
+        softGlowLabel.setText("色彩风格");
+        softGlowLabel.setTextSize(12);
+        softGlowLabel.setTextColor(getColor(R.color.text_secondary));
+        softGlowStyleRow.addView(softGlowLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        softGlowStyleRow.addView(softGlowStyleState, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        softGlowStyleRow.setOnClickListener(v -> showSoftGlowStylePickerDialog());
+        softGlowStyleRow.setVisibility(Skin.isSoftGlow(Skin.get(this)) ? View.VISIBLE : View.GONE);
+        wpBody.addView(softGlowStyleRow);
+        // 性能 / 省电：流光与光影共用；省电 = 色光静止，性能 = 正常漂移
         liquidPowerState = new TextView(this);
         liquidPowerState.setTextSize(12);
         liquidPowerState.setTextColor(getColor(R.color.text_secondary));
@@ -15687,7 +16129,7 @@ public class FreezeListActivity extends BaseActivity {
         liquidPowerRow.setTag("ok_raw");
         liquidPowerRow.setClickable(true);
         TextView powerLabel = new TextView(this);
-        powerLabel.setText("流光性能");
+        powerLabel.setText("性能 / 省电");
         powerLabel.setTextSize(12);
         powerLabel.setTextColor(getColor(R.color.text_secondary));
         liquidPowerRow.addView(powerLabel, new LinearLayout.LayoutParams(0,
@@ -15695,7 +16137,7 @@ public class FreezeListActivity extends BaseActivity {
         liquidPowerRow.addView(liquidPowerState, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         liquidPowerRow.setOnClickListener(v -> showLiquidPowerPickerDialog());
-        liquidPowerRow.setVisibility(Skin.liquid(this) ? View.VISIBLE : View.GONE);
+        liquidPowerRow.setVisibility(Skin.powerApplicable(this) ? View.VISIBLE : View.GONE);
         wpBody.addView(liquidPowerRow);
         // 全屏风格：经典 = 四图标顶栏 + 悬浮冻结按钮；默认（半屏式）= 顶部只留标题，底部换成半屏同款底栏。
         // 半屏形态没有这档设置，直接不显示。
@@ -15734,9 +16176,11 @@ public class FreezeListActivity extends BaseActivity {
         // 「同步全局」：壁纸铺满全部界面（设置页、长按图标选择框、快面板、关于凚、
         // 更新日志、各种弹窗、各种弹出打字框等都同步），紧跟「当前」下面，
         // 行距与「将壁纸同步长按选项框」和「当前」之间一致
+        // 「同步全局」：默认同步且不再提供选项，直接隐藏
         layoutWpGlobalEntry = okRow(R.drawable.ic_qp_wallpaper, "同步全局",
                 "壁纸铺满设置页与所有弹窗", okStrip(wpGlobalEntryText()), null,
                 v -> showWpGlobalDialog());
+        layoutWpGlobalEntry.setVisibility(View.GONE);
         wpBody.addView(layoutWpGlobalEntry);
 
         // 弹窗壁纸明暗度：0 = 全黑，100 = 原图，100–200 叠白提亮；出厂 100。
@@ -15877,12 +16321,12 @@ public class FreezeListActivity extends BaseActivity {
         fabBlurSection = fabBlurRow;
         wpBody.addView(fabBlurRow);
 
-        // 流光皮肤忽略自定义壁纸：当前壁纸/同步全局/弹窗明暗/壁纸模糊四条只在默认皮肤下显示
-        for (View v : new View[]{wpCurRow, layoutWpGlobalEntry, wpDimSectionBox,
+        // 流光皮肤忽略自定义壁纸：当前壁纸/弹窗明暗/壁纸模糊三条切显隐（同步全局默认同步已隐藏）
+        for (View v : new View[]{wpCurRow, wpDimSectionBox,
                 wpBlurSectionBox}) {
             liquidWallpaperRows.add(v);
         }
-        applyLiquidWallpaperRows(Skin.flowing(this));
+        applyLiquidWallpaperRows(hidesTuningRows());
         // 没设自定义壁纸时，明暗度与壁纸模糊度不显示
         refreshFabWallpaperRows();
 
@@ -16320,8 +16764,10 @@ public class FreezeListActivity extends BaseActivity {
                 }
             }
         }
-        applyLiquidWallpaperRows(Skin.flowing(this));
-        applyLiquidOpacityRows(Skin.liquid(this));
+        applyLiquidWallpaperRows(hidesTuningRows());
+        // 只有流光收起这些滑块：默认（典藏）虽走玻璃底，但调节项全部要对它可见，
+        // 不能拿 fabUsesGlass() 当开关（它把整个玻璃家族都算进去了）
+        applyLiquidOpacityRows(hidesTuningRows());
         // 上面这一轮显隐会把壁纸相关行统一刷成可见，这里再把「没设壁纸时收起」的规则补回来
         refreshFabWallpaperRows();
         // 全屏列表背景 100% 不透明时，「全屏外模糊」不显示
@@ -16387,6 +16833,12 @@ public class FreezeListActivity extends BaseActivity {
         okKeepArrow(thanksEntry);
         box.addView(thanksEntry);
 
+        // 致谢名单下方、赞赏开发者上方：反馈Q群（打开 QQ 官方加群链接）
+        LinearLayout feedbackEntry = okRow(R.drawable.ic_feedback, "反馈Q群",
+                "Q群：121219200", null, null, v -> openExternal(FEEDBACK_QQ_URL));
+        okKeepArrow(feedbackEntry);
+        box.addView(feedbackEntry);
+
         // 最底部：赞赏开发者（点开显示收款码，可保存到相册）
         LinearLayout donateEntry = okRow(R.drawable.ic_star_outline, "赞赏开发者",
                 "点开显示收款码，可保存到相册", null, null, null);
@@ -16398,7 +16850,7 @@ public class FreezeListActivity extends BaseActivity {
         final LinearLayout otherGroup = new LinearLayout(this);
         otherGroup.setOrientation(LinearLayout.VERTICAL);
         for (View child : new View[]{aboutEntry, updateEntry, changelogEntry,
-                openSourceEntry, thanksEntry, donateEntry}) {
+                openSourceEntry, thanksEntry, feedbackEntry, donateEntry}) {
             box.removeView(child);
             otherGroup.addView(child);
         }
@@ -17390,6 +17842,22 @@ public class FreezeListActivity extends BaseActivity {
         Ui.roundAlertDialog(d);
         // 宽度/对齐与其它设置二级弹窗一致（2.10.33 口径），不再用 ad-hoc 240dp
         applySettingsAlignment(d);
+        // 点开就拉起输入法：数值输入是弹窗的唯一交互，不让用户再手点输入框
+        input.requestFocus();
+        if (d.getWindow() != null) {
+            d.getWindow().setSoftInputMode(
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                            | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
+        }
+        input.post(() -> {
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(
+                            INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(input,
+                        android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            }
+        });
         back.setOnClickListener(v -> {
             hideIme(input);
             d.dismiss();
@@ -19452,8 +19920,9 @@ public class FreezeListActivity extends BaseActivity {
                 body.addView(quickPanelSliderBody("fab_size"));
                 body.addView(quickPanelSliderBody("fab_dx"));
                 body.addView(quickPanelSliderBody("fab_dy"));
-                // 流光下按钮底板是玻璃层，透明度滑块无效，与设置页一起隐藏；经典与默认一致，照常显示
-                if (!Skin.liquid(this)) {
+                // 流光下按钮底板是玻璃层，透明度滑块无效，与设置页一起隐藏；
+                // 默认（典藏）/ 经典 / 黑白 / 柔光一致，照常显示
+                if (!hidesTuningRows()) {
                     body.addView(quickPanelSliderBody("fab_alpha"));
                 }
                 return body;
@@ -22614,7 +23083,7 @@ public class FreezeListActivity extends BaseActivity {
         // 底栏高度与设置面板底部（倒三角那一行：28dp 图形 + 上下各 2dp）保持一致
         close.setPadding(0, 0, 0, 0);
 
-        showAboutSizedDialog(card, close);
+        showAboutSizedDialog(card, close, "about");
     }
 
     /** 更新日志：使用文档中的版本内容，最新版本在最上方。 */
@@ -22667,18 +23136,62 @@ public class FreezeListActivity extends BaseActivity {
         close.setTextColor(getColor(R.color.blue));
         close.setGravity(Gravity.CENTER);
         close.setPadding(0, 0, 0, 0);
-        showAboutSizedDialog(card, close);
+        showAboutSizedDialog(card, close, "changelog");
+    }
+
+    /**
+     * 登记「独立弹窗」（关于凚 / 更新日志 / 致谢 / 备份 / 恢复）。
+     * 这些弹窗是 Dialog，切深浅色重建 Activity 时会被系统直接丢掉，
+     * 记下 key 后由 onDestroy 写入静态变量、onResume 按原入口重开。
+     */
+    private void trackInfoDialog(android.app.Dialog d, String key) {
+        infoDialog = d;
+        infoDialogKey = key;
+        if (d == null) {
+            return;
+        }
+        d.setOnDismissListener(x -> {
+            if (infoDialog != d) {
+                return;
+            }
+            // 切深浅色重建时系统会顺带 dismiss 掉这些 Dialog：这一下不算用户关掉了，
+            // 记下 key 交给 onResume 按原入口重开
+            if (isChangingConfigurations()) {
+                infoDialogReopenKey = key;
+                return;
+            }
+            infoDialog = null;
+            infoDialogKey = null;
+            infoDialogReopenKey = null;
+        });
+    }
+
+    /** 重建后按 key 重开对应独立弹窗：入口与原按钮完全一致，不保留临时结果。 */
+    private void reopenInfoDialog(String key) {
+        if ("about".equals(key)) {
+            showAboutDialog();
+        } else if ("changelog".equals(key)) {
+            showChangelogDialog();
+        } else if ("thanks".equals(key)) {
+            showThanksDialog();
+        } else if ("backup".equals(key)) {
+            showBackup();
+        } else if ("restore".equals(key)) {
+            showRestore();
+        }
     }
 
     /** 关于凚与更新日志共用：同宽同高、同位置、内部滚动、同一透明度。 */
-    private void showAboutSizedDialog(LinearLayout card, TextView close) {
+    private void showAboutSizedDialog(LinearLayout card, TextView close, String key) {
         int pad = Ui.dp(this, 18);
         int screenW = getResources().getDisplayMetrics().widthPixels;
         int screenH = getResources().getDisplayMetrics().heightPixels;
         int widthPx = Math.min(Math.round(screenW * 0.86f), Ui.dp(this, 340));
 
         // 圆角底板固定在窗口内，只有内部内容滚动，滚动时圆角不会被裁掉
-        final int radiusPx = Ui.dp(this, 24);
+        // 裁切圆角必须与底板描边同源（prompt_radius = 16dp）：写死 24dp 会把 16dp 的
+        // 描边圆角整段裁掉，四个角就只剩直线、看着像没连上
+        final int radiusPx = Ui.promptRadius(this);
         LinearLayout shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
         Ui.applyDialogBg(shell);
@@ -22739,6 +23252,7 @@ public class FreezeListActivity extends BaseActivity {
         close.setOnClickListener(v -> d.dismiss());
         close.setFocusable(false);
         d.show();
+        trackInfoDialog(d, key);
         Ui.attachLiquidBg(d);
         // 打开期间隐藏设置页；关掉（最后一个二级弹窗）后设置页自动回来
         Ui.autoHideSettings(d);
@@ -22826,7 +23340,9 @@ public class FreezeListActivity extends BaseActivity {
         // 与「（查看说明）」弹窗同宽：复用设置面板的宽度（屏宽减 104dp、上限 304dp）
         int widthPx = settingsDialogWidth();
 
-        final int radiusPx = Ui.dp(this, 24);
+        // 裁切圆角必须与底板描边同源（prompt_radius = 16dp）：写死 24dp 会把 16dp 的
+        // 描边圆角整段裁掉，四个角就只剩直线、看着像没连上
+        final int radiusPx = Ui.promptRadius(this);
         LinearLayout shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
         Ui.applyDialogBg(shell);
@@ -22856,6 +23372,7 @@ public class FreezeListActivity extends BaseActivity {
         close.setOnClickListener(v -> d.dismiss());
         close.setFocusable(false);
         d.show();
+        trackInfoDialog(d, "thanks");
         Ui.attachLiquidBg(d);
         applySettingsSurfaceAlpha(d);
         // 与设置面板、「（查看说明）」弹窗同宽，并保持居中
@@ -25399,6 +25916,7 @@ public class FreezeListActivity extends BaseActivity {
                         + "，会写进同一份备份"
                         + (hiddenCount > 0 ? "\n隐藏应用单独成段，恢复时可单独勾选" : ""),
                 content, new String[]{"返回"}, new Runnable[]{null});
+        trackInfoDialog(ref[0], "backup");
     }
 
     /** 恢复入口：先选来源（文件 / 文本），再决定恢复哪一部分。 */
@@ -25423,6 +25941,7 @@ public class FreezeListActivity extends BaseActivity {
         ref[0] = compactCard("恢复",
                 "先选备份来源，再决定恢复配置、冻结列表、白名单、关联应用还是桌面快捷方式",
                 content, new String[]{"返回"}, new Runnable[]{null});
+        trackInfoDialog(ref[0], "restore");
     }
 
     /** 文本备份：压缩 + Base64 成尽量短的一串，进剪贴板并展示出来。 */
@@ -27041,6 +27560,12 @@ public class FreezeListActivity extends BaseActivity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setTag("compact_card");
         applyFreshCompactCardBg(card);
+        // 卡片布局完成后按它在页面上的实际位置再取样一次渐变（首帧布局未完成时取不到位置）
+        card.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
+            if (((r - l) != (or2 - ol) || (b - t) != (ob - ot)) && Skin.glassLike(this)) {
+                v.post(() -> applyOnboardingCardBg(v));
+            }
+        });
         int padH = Ui.dp(this, 14);
         card.setPadding(padH, Ui.dp(this, 10), padH, Ui.dp(this, 4));
 
@@ -27080,11 +27605,33 @@ public class FreezeListActivity extends BaseActivity {
         disableDialogWindowAnimation(dialog);
         dialog.show();
         Ui.roundAlertDialog(dialog);
+        // 不要 dim：dim 会把页面压暗，但卡片底是未压暗的实色，两者色差就是「黑透」
+        {
+            android.view.Window dw2 = dialog.getWindow();
+            if (dw2 != null) dw2.setDimAmount(0f);
+        }
+        // roundAlertDialog 给 panel 容器铺了玻璃底，卡片自己也有底，会叠加出一层；
+        // 清掉 panel 的底，只留卡片自己的
+        {
+            android.view.Window dw = dialog.getWindow();
+            if (dw != null) {
+                View decor = dw.getDecorView();
+                if (decor != null) {
+                    View content = decor.findViewById(android.R.id.content);
+                    if (content instanceof ViewGroup && ((ViewGroup) content).getChildCount() > 0) {
+                        View panel = ((ViewGroup) content).getChildAt(0);
+                        if (panel != null && panel != card) {
+                            panel.setBackground(null);
+                        }
+                    }
+                }
+            }
+        }
         refreshCompactCardTheme(dialog);
         applySettingsSurfaceAlpha(dialog);
         android.view.Window w = dialog.getWindow();
         if (w != null) {
-            Ui.attachLiquidBg(dialog);
+            // 不挂 LiquidBg：卡片已有 applyFreshCompactCardBg 自己的底，再叠一层玻璃会出现双层
             // 系统 Alert 主题的底板是浅色圆角：不清掉会在卡片外露一圈白壳
             w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
                     android.graphics.Color.TRANSPARENT));
@@ -27099,6 +27646,12 @@ public class FreezeListActivity extends BaseActivity {
         applyPanelBottomLimit(dialog);
         Ui.autoHideSettings(dialog);
         hideUntilPositioned(dialog);
+        // 窗口定位、限高都落定后再按最终位置取样一次，保证卡片与身后页面逐点同色
+        card.post(() -> {
+            if (dialog.isShowing() && Skin.glassLike(this)) {
+                applyOnboardingCardBg(card);
+            }
+        });
         return dialog;
     }
 
@@ -27829,10 +28382,13 @@ public class FreezeListActivity extends BaseActivity {
         if (targets.isEmpty() && rehide.isEmpty()) {
             if (freeze) {
                 // 一键冻结没有可处理的目标（名单为空 / 全部已冻结 / 全部在冻结白名单）：
-                // 用和「已冻结」完全同一套自绘提示，只换文案
+                // 用和「已冻结」完全同一套自绘提示，只换文案。
+                // 文案口径与 freezeDoneWord() 对齐：极客「无需压制」，
+                // 普通模式按桌面图标/通道分「无需暂停」/「无需冻结」。
                 FrozenTip.show(this, whiteSkipped > 0 && skippedCount == 0
                         ? "白名单应用不冻结"
-                        : ((keepLauncherIcon || dhizukuOnly) ? "无需暂停" : "无需冻结"));
+                        : (geekMode ? "无需压制"
+                        : ((keepLauncherIcon || dhizukuOnly) ? "无需暂停" : "无需冻结")));
             } else {
                 // 一键解冻没有可处理的目标：同样用自绘提示，尺寸与「已解冻」一致
                 FrozenTip.show(this, (keepLauncherIcon || pauseWord || dhizukuOnly)
@@ -27907,7 +28463,8 @@ public class FreezeListActivity extends BaseActivity {
                         }
                         reload();
                         FrozenTip.show(this, freeze
-                                ? ((keepLauncherIcon || dhizukuOnly) ? "无需暂停" : "无需冻结")
+                                ? (geekMode ? "无需压制"
+                                : ((keepLauncherIcon || dhizukuOnly) ? "无需暂停" : "无需冻结"))
                                 : ((keepLauncherIcon || pauseWord) ? "无需取消暂停" : "无需解冻"));
                     });
                     return;

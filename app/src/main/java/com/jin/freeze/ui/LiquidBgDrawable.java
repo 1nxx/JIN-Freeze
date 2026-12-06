@@ -30,10 +30,14 @@ public class LiquidBgDrawable extends Drawable {
         int falloff;
         float alphaScale;
         RadialGradient shader;
+        /** FALLOFF_SILK 专用：软件逐像素渲染的色团位图（噪声抖动，零 GPU 色阶圈线）。 */
+        android.graphics.Bitmap silkBmp;
     }
 
     private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint blobPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /** 位图绘制 + 背景渐变专用：构造时带 DITHER_FLAG，消除色阶圈线。 */
+    private final Paint silkPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
     private Blob[] blobs;
     private final long startTime = SystemClock.uptimeMillis();
     private final boolean night;
@@ -67,9 +71,17 @@ public class LiquidBgDrawable extends Drawable {
      */
     private void rebuildBlobs() {
         boolean classic = Skin.classic(appContext);
-        LiquidShape.Spec[] specs = LiquidShape.specs(Skin.shape(appContext));
+        // 光影家族（光影 / 冰霜 / 深海）：同一套布局与引擎，配色走 GlassPalettes 分发
+        int family = Skin.glassFamily(appContext);
+        boolean lg = Skin.liquidGlass(appContext);
+        // 两款玻璃各带一套「软雾」布局（无硬边），不跟流光的形态走
+        int shape = Skin.shape(appContext);
+        LiquidShape.Spec[] specs = lg ? LiquidGlassBg.specs(night)
+                : family >= 0 ? GlassPalettes.specs(family, night) : LiquidShape.specs(shape);
         int theme = Skin.theme(appContext);
-        int alpha = LiquidShape.baseAlpha(Skin.shape(appContext), night);
+        int alpha = lg ? LiquidGlassBg.baseAlpha(night)
+                : family >= 0 ? GlassPalettes.baseAlpha(family, night)
+                : LiquidShape.baseAlpha(shape, night);
         blobs = new Blob[specs.length];
         for (int i = 0; i < specs.length; i++) {
             LiquidShape.Spec s = specs[i];
@@ -84,7 +96,9 @@ public class LiquidBgDrawable extends Drawable {
             b.phase = s.phase;
             b.falloff = s.falloff;
             b.alphaScale = s.alphaScale;
-            int color = classic ? ClassicBg.blobColor(night, i % 4)
+            int color = lg ? LiquidGlassBg.blobColor(night, i % 4)
+                    : family >= 0 ? GlassPalettes.blobColor(family, night, i % 4)
+                    : classic ? ClassicBg.blobColor(night, i % 4)
                     : LiquidThemes.blobColor(theme, night, i % 4);
             int a = Math.round((classic ? alpha * 0.55f : alpha) * s.alphaScale);
             b.color = withAlpha(color, a);
@@ -96,19 +110,59 @@ public class LiquidBgDrawable extends Drawable {
         return (color & 0x00FFFFFF) | (Math.max(0, Math.min(255, alpha)) << 24);
     }
 
+    /**
+     * 软件逐像素渲染色团到位图：噪声抖动打破色阶，零 GPU shader 插值，物理上无圈线。
+     * 半分辨率渲染 + 双线性放大，速度与平滑兼顾。
+     * falloff 参数决定衰减曲线，与 LiquidShape.shader() 的色阶定义一致。
+     */
+    private static android.graphics.Bitmap renderBlobBitmap(float radiusPx, int color, int falloff) {
+        final int size = Math.max(2, Math.min(512, (int) (radiusPx * 2)));
+        final int half = size / 2;
+        android.graphics.Bitmap bmp =
+                android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888);
+        final int baseA = (color >>> 24) & 0xFF;
+        final int rgb = color & 0x00FFFFFF;
+        final java.util.Random rng = new java.util.Random(42);
+        final float r = half;
+        int[] pixels = new int[size * size];
+        for (int y = 0; y < size; y++) {
+            float dy = y - r;
+            for (int x = 0; x < size; x++) {
+                float dx = x - r;
+                float dist = (float) Math.sqrt(dx * dx + dy * dy) / r;
+                if (dist >= 1f) { pixels[y * size + x] = 0; continue; }
+                float scale = LiquidShape.falloffAlphaScale(falloff, dist);
+                float noise = (rng.nextFloat() - 0.5f) * 3f;
+                int a = Math.max(0, Math.min(255, (int) (baseA * scale + noise)));
+                pixels[y * size + x] = (a << 24) | rgb;
+            }
+        }
+        bmp.setPixels(pixels, 0, size, 0, 0, size, size);
+        return bmp;
+    }
+
     /** 按色团半径/衰减档重建渐变（换色/换形态/尺寸变化后必调）。 */
     private void rebuildShaders() {
         if (width <= 0 || blobs == null) {
             return;
         }
         boolean classic = Skin.classic(appContext);
+        int family = Skin.glassFamily(appContext);
+        boolean lg = Skin.liquidGlass(appContext);
         int theme = Skin.theme(appContext);
-        int top = classic ? ClassicBg.bgTop(night) : LiquidThemes.bgTop(theme, night);
-        int bottom = classic ? ClassicBg.bgBottom(night) : LiquidThemes.bgBottom(theme, night);
+        int top = lg ? LiquidGlassBg.bgTop(night)
+                : family >= 0 ? GlassPalettes.bgTop(family, night)
+                : classic ? ClassicBg.bgTop(night) : LiquidThemes.bgTop(theme, night);
+        int bottom = lg ? LiquidGlassBg.bgBottom(night)
+                : family >= 0 ? GlassPalettes.bgBottom(family, night)
+                : classic ? ClassicBg.bgBottom(night) : LiquidThemes.bgBottom(theme, night);
         bgPaint.setShader(new LinearGradient(0, 0, width * 0.42f, height,
                 top, bottom, Shader.TileMode.CLAMP));
         for (Blob b : blobs) {
-            b.shader = LiquidShape.shader(b.radius * width, b.color, b.falloff);
+            // 所有色团统一位图渲染，彻底消除 GPU shader 色阶圈线
+            if (b.silkBmp != null) b.silkBmp.recycle();
+            b.silkBmp = renderBlobBitmap(b.radius * width, b.color, b.falloff);
+            b.shader = null;
         }
     }
 
@@ -170,9 +224,20 @@ public class LiquidBgDrawable extends Drawable {
         if (width <= 0 || height <= 0 || blobs == null) {
             return;
         }
-        bgPaint.setAlpha(drawAlpha);
-        blobPaint.setAlpha(drawAlpha);
-        canvas.drawRect(0, 0, width, height, bgPaint);
+        if (Skin.liquidGlass(appContext)) {
+            // 卡片底：放大 + 轻微错位的同一份模糊壁纸，遮住后面的列表 UI，
+            // 同时让玻璃里的色块和页面错开，形成折射感
+            int save = canvas.saveLayerAlpha(0, 0, width, height, drawAlpha);
+            LiquidGlassBackdrop.draw(appContext, canvas, width, height, night,
+                    1.38f, width * 0.06f, -height * 0.04f, true);
+            canvas.restoreToCount(save);
+            return;
+        }
+        // 所有色团都走位图渲染，背景渐变也走 silkPaint（DITHER_FLAG）消除色阶
+        silkPaint.setAlpha(drawAlpha);
+        silkPaint.setShader(bgPaint.getShader());
+        canvas.drawRect(0, 0, width, height, silkPaint);
+        silkPaint.setShader(null); // 画完背景清掉 shader，避免影响后续 drawBitmap
         // 经典皮肤时间轴锁死为 0（静息位置），其余皮肤按启动时刻漂移
         float seconds = Skin.classic(appContext) ? 0f
                 : (SystemClock.uptimeMillis() - startTime) / 1000f;
@@ -181,14 +246,23 @@ public class LiquidBgDrawable extends Drawable {
                     + b.travelX * (float) Math.sin(seconds * b.speedX * 1000f + b.phase));
             float y = height * (b.baseY
                     + b.travelY * (float) Math.cos(seconds * b.speedY * 1000f + b.phase * 1.3f));
-            if (b.shader == null) {
-                b.shader = LiquidShape.shader(b.radius * width, b.color, b.falloff);
+            if (b.silkBmp != null) {
+                // 位图绘制：双线性放大 + 抖动 Paint，零 GPU 色阶
+                silkPaint.setAlpha(drawAlpha);
+                float rr = b.radius * width;
+                canvas.drawBitmap(b.silkBmp, null,
+                        new android.graphics.RectF(x - rr, y - rr, x + rr, y + rr), silkPaint);
+            } else {
+                if (b.shader == null) {
+                    b.shader = LiquidShape.shader(b.radius * width, b.color, b.falloff);
+                }
+                blobPaint.setAlpha(drawAlpha);
+                blobPaint.setShader(b.shader);
+                canvas.save();
+                canvas.translate(x, y);
+                canvas.drawCircle(0, 0, Math.max(1f, b.radius * width), blobPaint);
+                canvas.restore();
             }
-            blobPaint.setShader(b.shader);
-            canvas.save();
-            canvas.translate(x, y);
-            canvas.drawCircle(0, 0, Math.max(1f, b.radius * width), blobPaint);
-            canvas.restore();
         }
     }
 
