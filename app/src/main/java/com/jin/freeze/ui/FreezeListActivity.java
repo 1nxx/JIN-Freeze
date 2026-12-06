@@ -855,6 +855,10 @@ public class FreezeListActivity extends BaseActivity {
     private int wallpaperBright;
     /** 布局设置里壁纸状态那一行，选图/清除后就地刷新。 */
     private TextView layoutWpState;
+    /** 设置页「主题模式」行右侧的状态文字：二级弹窗重建后重放时用它回写。 */
+    private TextView themeModeStateView;
+    /** 最近一次打开的标签勾选弹窗的模式：切深浅重建后按原样重开。 */
+    private int settingsTagMode = TAG_MODE_SWIPE;
     /** 主题皮肤行的状态字（默认/流光），切皮肤时原地刷新。 */
     private TextView skinStateView;
     /** 色光风格行（选流光才显示）。 */
@@ -924,6 +928,8 @@ public class FreezeListActivity extends BaseActivity {
     private View settingsSurfaceRoot;
     /** 切深浅色会重建 Activity：重建前记下「设置页开着」，重建完按原滚动位置再打开。 */
     private static boolean settingsReopenPending;
+    /** 重建前设置面板是否处于 ▼ 展开态：重开后按原态恢复，避免切深浅被折叠。 */
+    private static boolean settingsReopenExpanded;
     /** 切深浅色重建后要把快面板重新打开（以及是否要保持展开态）。 */
     private static boolean quickPanelReopenPending;
     private static boolean quickPanelReopenExpanded;
@@ -944,6 +950,27 @@ public class FreezeListActivity extends BaseActivity {
     private String openSheetKey;
     /** 切深浅重建时暂存的搜索框关键字：重建即清空，不补回来等于「搜到一半白搜」。 */
     private static String uiRestoreQuery;
+    /** 切深浅重建时暂存的当前标签页：currentTabId 是实例字段，不记就落回默认标签。 */
+    private static String uiRestoreTabId;
+    /** 切深浅重建时搜索框是否有焦点：恢复文本还不够，焦点丢了键盘就收起来了。 */
+    private static boolean uiRestoreSearchFocus;
+    /** 切深浅重建时标签栏的横向滚动位置（标签多时当前标签可能在视野外）。 */
+    private static int uiRestoreTabBarScrollX;
+    /** 切深浅重建时权限缺失弹窗是否开着，以及它带的那段补充说明。 */
+    private static boolean uiRestorePrivShowing;
+    private static String uiRestorePrivExtra;
+    /** 切深浅重建时设置面板里开着的二级弹窗标识。 */
+    private static String uiRestoreSettingsSub;
+    /** 当前开着的设置面板二级弹窗标识（与 uiRestoreSettingsSub 同一套取值）。 */
+    private String settingsSubKey;
+    /** 当前权限缺失弹窗实际展示的补充说明，重建后按原样重开。 */
+    private String privDialogExtra;
+    /** 各管理页的滚动容器：重建前取位置，重建完重开后还原。 */
+    private android.widget.ScrollView pairManagerScroll;
+    private android.widget.ScrollView hiddenManagerScroll;
+    private android.widget.ScrollView whitelistManagerScroll;
+    private android.widget.ScrollView tombManagerScroll;
+    private static int uiRestoreManagerScrollY;
     private static int settingsReopenScrollY;
     /** 切深浅色重建后要重开的独立弹窗（关于凚 / 更新日志 / 致谢 / 备份 / 恢复）。 */
     private static String infoDialogReopenKey;
@@ -1080,6 +1107,8 @@ public class FreezeListActivity extends BaseActivity {
     private boolean introIconsLight;
     /** 未授权提示框（启动检查与布局设置共用），避免同一时刻叠出两个。 */
     private android.app.Dialog privDialog;
+    /** 未授权提示框是否由用户主动关掉；切深浅重建时保持打开，供新实例重开。 */
+    private boolean privDialogOpen;
     /** 本次进程是否已自动向 Shizuku 申请过授权，避免每次进页面重复弹窗。 */
     private static boolean shizukuAutoAsked;
     private static boolean dhizukuAutoAsked;
@@ -3270,8 +3299,27 @@ public class FreezeListActivity extends BaseActivity {
         refreshFullBlurRow();
     }
 
+    /**
+     * 主题模式三档选择。它本身会触发 Activity 重建：用户点选后要先把「重建前还开着」
+     * 的标记清掉，否则每次主动切深浅都会把这个弹窗再弹一遍；只有系统外部切深浅
+     * （弹窗没被点选）才需要重建后重放。
+     */
+    private void showThemeModePicker() {
+        settingsSubKey = "theme_mode";
+        showRadioChoiceDialog("主题模式", ThemeMode.NAMES, null, ThemeMode.get(this),
+                (d, which) -> {
+                    settingsSubKey = null;
+                    d.dismiss();
+                    ThemeMode.set(FreezeListActivity.this, which);
+                    if (themeModeStateView != null) {
+                        themeModeStateView.setText(ThemeMode.NAMES[which]);
+                    }
+                });
+    }
+
     /** 主题皮肤选择：默认 / 经典 / 深空灰 / 黑白 / 柔光 / 流光（默认置顶）。柔光组内保持当前变体。 */
     private void showSkinPickerDialog(final TextView state) {
+        settingsSubKey = "skin";
         showRadioChoiceDialog("主题皮肤", Skin.PICKER_NAMES, null,
                 Skin.indexOf(Skin.get(this)),
                 (dialog, which) -> {
@@ -3290,6 +3338,7 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 柔光色彩风格选择：光晕 / 光影 / 冰霜 / 深海。 */
     private void showSoftGlowStylePickerDialog() {
+        settingsSubKey = "softglow";
         showRadioChoiceDialog("色彩风格",
                 "选择柔光的配色风格，切换后页面与所有弹窗立即生效。",
                 Skin.SOFT_GLOW_NAMES, null,
@@ -3307,6 +3356,7 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 流光色光风格选择：幻彩 / 极光 / 晚霞 / 深海 / 霓虹。 */
     private void showLiquidThemePickerDialog() {
+        settingsSubKey = "liquid_theme";
         showRadioChoiceDialog("色光风格",
                 "选择流光的色光配色，切换后页面与所有弹窗立即生效。",
                 LiquidThemes.NAMES, null,
@@ -3326,6 +3376,7 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 流光形态选择：球状 / 烟状 / 散开 / 光斑 / 云海 / 星云。 */
     private void showLiquidShapePickerDialog() {
+        settingsSubKey = "liquid_shape";
         showRadioChoiceDialog("流光形态",
                 "选择流光的色团形态，切换后页面与所有弹窗立即生效。",
                 LiquidShape.NAMES, null,
@@ -3353,6 +3404,7 @@ public class FreezeListActivity extends BaseActivity {
      * 跳过壁纸采样与缩放，并降刷新率，减少重绘与耗电。
      */
     private void showLiquidPowerPickerDialog() {
+        settingsSubKey = "liquid_power";
         int cur = Skin.liquidPower(this) == Skin.POWER_SAVER ? 1 : 0;
         showRadioChoiceDialog("性能 / 省电",
                 "性能：完整效果；省电：停止色光 / 光晕改纯色底并降帧，更省电。五款皮肤共用这一档。",
@@ -3376,6 +3428,7 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 已设置壁纸时点「当前」行：提示是否清除。 */
     private void showClearWallpaperDialog(final TextView stateView) {
+        settingsSubKey = "wallpaper";
         // 标题用系统弹窗标题样式，和「主题皮肤 / 全屏风格」一致；正文单独用紧凑小字
         TextView desc = Ui.text(this, "清除后设置页与列表恢复默认底色。", 12, Ui.TEXT_SECONDARY, false);
         int padH = Ui.dp(this, 20);
@@ -3392,6 +3445,7 @@ public class FreezeListActivity extends BaseActivity {
                 })
                 .setPositiveButton("返回", null)
                 .create();
+        d.setOnDismissListener(dialog -> onSettingsSubClosed("wallpaper"));
         d.show();
         Ui.roundAlertDialog(d);
         applySettingsAlignment(d);
@@ -4943,15 +4997,68 @@ public class FreezeListActivity extends BaseActivity {
             configSyncDone = true;
             SwipeFreeze.syncAsync(this);
         }
+        // 切深浅重建后回到原标签页：currentTabId 是实例字段，不补回来就落回默认标签
+        if (uiRestoreTabId != null) {
+            final String wantTab = uiRestoreTabId;
+            uiRestoreTabId = null;
+            Tab restoreTab = findTab(wantTab);
+            if (restoreTab != null && restoreTab.visible && !wantTab.equals(currentTabId)) {
+                currentTabId = wantTab;
+                renderTabBar();
+                render();
+            }
+        }
+        // 标签栏横向滚动位置：标签多时重建后当前标签可能在视野外，滚回原位置
+        if (uiRestoreTabBarScrollX > 0) {
+            final int wantX = uiRestoreTabBarScrollX;
+            uiRestoreTabBarScrollX = 0;
+            getWindow().getDecorView().postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed() && tabBar != null
+                        && tabBar.getParent() instanceof android.widget.HorizontalScrollView) {
+                    ((android.widget.HorizontalScrollView) tabBar.getParent()).scrollTo(wantX, 0);
+                }
+            }, 100);
+        }
+        // 搜索框焦点与键盘：只补文字会让「搜到一半」变成键盘收起、输入中断
+        final boolean wasSearchFocused = uiRestoreSearchFocus;
+        uiRestoreSearchFocus = false;
+        if (wasSearchFocused && !settingsReopenPending) {
+            getWindow().getDecorView().postDelayed(() -> {
+                if (isFinishing() || isDestroyed() || search == null) {
+                    return;
+                }
+                search.requestFocus();
+                android.view.inputmethod.InputMethodManager imm =
+                        (android.view.inputmethod.InputMethodManager)
+                                getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(search,
+                            android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                }
+            }, 260);
+        }
         // 上一步切深浅色把 Activity 重建了：把设置页按原来的滚动位置重新打开，
         // 否则表现为「切深色后设置页消失」
         if (settingsReopenPending) {
             settingsReopenPending = false;
+            final boolean wantExpanded = settingsReopenExpanded;
+            settingsReopenExpanded = false;
             settingsScrollRestoreY = settingsReopenScrollY;
             settingsReopenScrollY = 0;
+            final String wantSub = uiRestoreSettingsSub;
+            uiRestoreSettingsSub = null;
             getWindow().getDecorView().post(() -> {
                 if (!isFinishing() && !isDestroyed() && settingsDialog == null) {
+                    expandLayoutOnShow = wantExpanded;
                     showLayoutDialog();
+                    // 设置面板里原来还开着二级弹窗（主题皮肤 / 壁纸 / 图标来源…）：等面板落定再叠回去
+                    if (wantSub != null) {
+                        getWindow().getDecorView().postDelayed(() -> {
+                            if (!isFinishing() && !isDestroyed() && settingsDialog != null) {
+                                reopenSettingsSub(wantSub);
+                            }
+                        }, wantExpanded ? 420 : 200);
+                    }
                 }
             });
         }
@@ -5061,9 +5168,20 @@ public class FreezeListActivity extends BaseActivity {
         if (uiRestoreSheet != null) {
             final String wantSheet = uiRestoreSheet;
             uiRestoreSheet = null;
+            final int wantSheetScroll = uiRestoreManagerScrollY;
+            uiRestoreManagerScrollY = 0;
             getWindow().getDecorView().postDelayed(() -> {
                 if (!isFinishing() && !isDestroyed()) {
                     reopenSheet(wantSheet);
+                    // 管理页重开后把内部滚动位置滚回原处（白名单 / 隐藏 / 墓碑 / 配对）
+                    if (wantSheetScroll > 0) {
+                        getWindow().getDecorView().postDelayed(() -> {
+                            android.widget.ScrollView sv = currentManagerScroll();
+                            if (sv != null) {
+                                sv.scrollTo(0, wantSheetScroll);
+                            }
+                        }, 120);
+                    }
                 }
             }, 180);
         }
@@ -5114,6 +5232,18 @@ public class FreezeListActivity extends BaseActivity {
         if (recentOn != showRecentIcons) {
             showRecentIcons = recentOn;
             render();
+        }
+        // 权限缺失弹窗是普通 Dialog：重建后不补回来就等于「一切深浅提示没了」
+        if (uiRestorePrivShowing) {
+            uiRestorePrivShowing = false;
+            final String extra = uiRestorePrivExtra;
+            uiRestorePrivExtra = null;
+            getWindow().getDecorView().postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed()
+                        && (privDialog == null || !privDialog.isShowing())) {
+                    showPrivilegeMissingDialog(extra);
+                }
+            }, 220);
         }
         // 授权管理器里点完「允许」回到凚时自动重测：失败缓存有 TTL，这里强制重来一次
         if (privDialog != null && privDialog.isShowing()) {
@@ -7223,6 +7353,11 @@ public class FreezeListActivity extends BaseActivity {
                 .setNegativeButton("返回", null)
                 .create();
         ref[0] = dialog;
+        // 设置面板里的选择类二级弹窗：关闭时清标识，切深浅重建则保留给新实例重开
+        final String subKeyAtOpen = settingsSubKey;
+        if (subKeyAtOpen != null) {
+            dialog.setOnDismissListener(d -> onSettingsSubClosed(subKeyAtOpen));
+        }
         dialog.show();
         Ui.roundAlertDialog(dialog);
         applySettingsAlignment(dialog);
@@ -10218,6 +10353,94 @@ public class FreezeListActivity extends BaseActivity {
                 break;
             default:
                 break;
+        }
+    }
+
+    /** 当前标签栏（外层 HorizontalScrollView）的横向滚动位置。 */
+    private int tabBarScrollX() {
+        if (tabBar != null && tabBar.getParent() instanceof android.widget.HorizontalScrollView) {
+            return ((android.widget.HorizontalScrollView) tabBar.getParent()).getScrollX();
+        }
+        return 0;
+    }
+
+    /** 当前开着的管理页里用来滚动的容器；不是管理页时返回 null。 */
+    private android.widget.ScrollView currentManagerScroll() {
+        if (openSheetKey == null) {
+            return null;
+        }
+        switch (openSheetKey) {
+            case "pair":
+                return pairManagerScroll;
+            case "whitelist":
+                return whitelistManagerScroll;
+            case "hidden":
+                return hiddenManagerScroll;
+            case "tomb":
+                return tombManagerScroll;
+            default:
+                return null;
+        }
+    }
+
+    /** 管理页内部的滚动位置；非管理页返回 0。 */
+    private int currentManagerScrollY() {
+        android.widget.ScrollView sv = currentManagerScroll();
+        return sv == null ? 0 : sv.getScrollY();
+    }
+
+    /** 按标识把设置面板里的二级弹窗重开一遍（参数统一取设置面板里的控件字段）。 */
+    private void reopenSettingsSub(String key) {
+        switch (key) {
+            case "skin":
+                showSkinPickerDialog(skinStateView);
+                break;
+            case "softglow":
+                showSoftGlowStylePickerDialog();
+                break;
+            case "liquid_theme":
+                showLiquidThemePickerDialog();
+                break;
+            case "liquid_shape":
+                showLiquidShapePickerDialog();
+                break;
+            case "liquid_power":
+                showLiquidPowerPickerDialog();
+                break;
+            case "wallpaper":
+                showClearWallpaperDialog(layoutWpState);
+                break;
+            case "icon_theme":
+                showIconThemeDialog();
+                break;
+            case "icon_pack":
+                showIconPackPicker();
+                break;
+            case "icon_style":
+                showIconStyleDialog();
+                break;
+            case "columns":
+                showColumnsDialog(null);
+                break;
+            case "tag":
+                // 摘要控件是设置面板里的局部 View，重建后给一个临时控件接收关闭回写即可
+                showTagPickerDialog(new TextView(this), settingsTagMode);
+                break;
+            case "theme_mode":
+                showThemeModePicker();
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** 二级弹窗关闭时清掉标识（重建引起的关闭要保留，供新实例重开）。 */
+    private void onSettingsSubClosed(String key) {
+        if (isChangingConfigurations()) {
+            return;
+        }
+        if (key != null && key.equals(settingsSubKey)) {
+            settingsSubKey = null;
         }
     }
 
@@ -13414,11 +13637,36 @@ public class FreezeListActivity extends BaseActivity {
             introStatusView.animate().cancel();
         }
         stopFreezeSpin();
-        // 切深浅色会重建 Activity：先把「设置页开着 + 滚到哪」记下来，重建完再打开
-        if (isChangingConfigurations() && settingsDialog != null && settingsDialog.isShowing()) {
+        // 切深浅色会重建 Activity：先把「设置页开着 + 滚到哪」记下来，重建完再打开。
+        // 注意二级弹窗打开时 Ui 会把设置面板临时 hide()，此时 isShowing() 已是 false，
+        // 只能看面板是否仍处于打开生命周期（dismiss 会把 settingsScrollView 置空）。
+        if (isChangingConfigurations() && settingsDialog != null && settingsScrollView != null) {
             settingsReopenPending = true;
+            settingsReopenExpanded = layoutExpanded;
             settingsReopenScrollY = settingsScrollView == null
                     ? 0 : settingsScrollView.getScrollY();
+            uiRestoreSettingsSub = settingsSubKey;
+        } else {
+            uiRestoreSettingsSub = null;
+        }
+        // 切深浅重建还会丢这些页面级状态：当前标签页、列表滚动位置、搜索焦点、标签栏横向
+        // 滚动、权限缺失弹窗、各管理页内部滚动——逐个记下来，新实例在 onResume 里补回。
+        if (isChangingConfigurations()) {
+            uiRestoreTabId = currentTabId;
+            uiRestoreSearchFocus = search != null && search.hasFocus();
+            uiRestoreTabBarScrollX = tabBarScrollX();
+            uiRestorePrivShowing = privDialogOpen;
+            uiRestorePrivExtra = uiRestorePrivShowing ? privDialogExtra : null;
+            uiRestoreManagerScrollY = currentManagerScrollY();
+            // 复用现有锚点机制：记下当前首个可见格子，新实例 onCreate 从偏好读回
+            captureScrollAnchor();
+        } else {
+            uiRestoreTabId = null;
+            uiRestoreSearchFocus = false;
+            uiRestoreTabBarScrollX = 0;
+            uiRestorePrivShowing = false;
+            uiRestorePrivExtra = null;
+            uiRestoreManagerScrollY = 0;
         }
         // 切深浅色会把 Activity 整个重建：快面板是 Dialog，不跟着恢复就会直接消失。
         // 展开态直接用交互时记录的真实状态（quickPanelExpandedNow）；
@@ -15142,6 +15390,8 @@ public class FreezeListActivity extends BaseActivity {
 
     /** mode 决定操作哪一套标签勾选：划卡 / 锁屏 / 后台延时。 */
     private void showTagPickerDialog(TextView summary, final int mode) {
+        settingsSubKey = "tag";
+        settingsTagMode = mode;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         int padH = Ui.dp(this, 16);
@@ -15250,10 +15500,13 @@ public class FreezeListActivity extends BaseActivity {
                 .setView(root)
                 .setNegativeButton("返回", null)
                 .create();
-        dialog.setOnDismissListener(d -> summary.setText(mode == TAG_MODE_LOCK
-                ? lockTagSummaryText()
-                : mode == TAG_MODE_BG ? bgTagSummaryText()
-                : mode == TAG_MODE_TOMB ? tombTagSummaryText() : tagSummaryText()));
+        dialog.setOnDismissListener(d -> {
+            summary.setText(mode == TAG_MODE_LOCK
+                    ? lockTagSummaryText()
+                    : mode == TAG_MODE_BG ? bgTagSummaryText()
+                    : mode == TAG_MODE_TOMB ? tombTagSummaryText() : tagSummaryText());
+            onSettingsSubClosed("tag");
+        });
         dialog.show();
         Ui.roundAlertDialog(dialog);
         applySettingsAlignment(dialog);
@@ -16584,6 +16837,7 @@ public class FreezeListActivity extends BaseActivity {
         wps.addView(wpBody);
         // 主题模式：跟随系统 / 浅色模式 / 深色模式，放在「主题皮肤」上面
         final TextView themeModeState = new TextView(this);
+        themeModeStateView = themeModeState;
         themeModeState.setTextSize(12);
         themeModeState.setTextColor(getColor(R.color.text_secondary));
         themeModeState.setGravity(Gravity.END);
@@ -16602,12 +16856,7 @@ public class FreezeListActivity extends BaseActivity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         themeModeRow.addView(themeModeState, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        themeModeRow.setOnClickListener(v -> showRadioChoiceDialog("主题模式",
-                ThemeMode.NAMES, null, ThemeMode.get(this), (d, which) -> {
-                    d.dismiss();
-                    ThemeMode.set(FreezeListActivity.this, which);
-                    themeModeState.setText(ThemeMode.NAMES[which]);
-                }));
+        themeModeRow.setOnClickListener(v -> showThemeModePicker());
         wpBody.addView(themeModeRow);
         // 主题皮肤：默认（静止浅灰白底）/ 流光（渐变 + 缓慢漂移的色光）/ 经典（纯色或自定义壁纸）
         final TextView skinState = new TextView(this);
@@ -17869,7 +18118,8 @@ public class FreezeListActivity extends BaseActivity {
             settingsScrollView = null;
         });
         dialog.show();
-        if (expandLayoutOnShow) {
+        final boolean expandingOnShow = expandLayoutOnShow;
+        if (expandingOnShow) {
             expandLayoutOnShow = false;
             // 等首帧几何落定后再进「展开最大范围」，否则会按未测量的高度算错位置
             toggleRow.postDelayed(toggleRow::performClick, 120);
@@ -17879,8 +18129,16 @@ public class FreezeListActivity extends BaseActivity {
         if (shown != null) {
             settingsPanelLeft = shown.getAttributes().x + shadowPad;
         }
-        // 弹窗内容比可视区高，防止某个控件抢焦点把滚动区带到底部
-        dialogScroll.post(() -> dialogScroll.scrollTo(0, 0));
+        // 弹窗内容比可视区高，防止某个控件抢焦点把滚动区带到底部；
+        // 切深浅重建回来时按重建前记下的位置滚回去（展开态要等展开动作落定后再滚）
+        final int restoreScrollY = settingsScrollRestoreY;
+        settingsScrollRestoreY = 0;
+        if (restoreScrollY > 0) {
+            dialogScroll.postDelayed(() -> dialogScroll.scrollTo(0, restoreScrollY),
+                    expandingOnShow ? 260 : 32);
+        } else {
+            dialogScroll.post(() -> dialogScroll.scrollTo(0, 0));
+        }
     }
 
     /**
@@ -18046,6 +18304,7 @@ public class FreezeListActivity extends BaseActivity {
      * 行样式与「冻结图标样式」弹窗对齐：左侧示意图 + 主标题 + 小字副标题，选中项蓝色加粗。
      */
     private void showIconThemeDialog() {
+        settingsSubKey = "icon_theme";
         final boolean themeMode = AppIconCache.getMode(this) == AppIconCache.MODE_THEME;
         final String override = AppIconCache.getIconPackOverride(this);
         final int current = !themeMode ? 0 : (override != null ? 2 : 1);
@@ -18133,6 +18392,7 @@ public class FreezeListActivity extends BaseActivity {
                 })
                 .setNegativeButton("返回", null)
                 .create();
+        d.setOnDismissListener(dialog -> onSettingsSubClosed("icon_theme"));
         d.show();
         Ui.roundAlertDialog(d);
         applySettingsAlignment(d);
@@ -18149,6 +18409,7 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 二级列表：不指定包（跟随系统主题）+ 已安装的图标包 APK。 */
     private void showIconPackPicker() {
+        settingsSubKey = "icon_pack";
         List<String[]> packs = AppIconCache.listIconPacks(this);
         if (packs.isEmpty()) {
             // 一句 toast 太容易错过，这里直接说清楚「图标包」是什么、为什么没有
@@ -18163,6 +18424,7 @@ public class FreezeListActivity extends BaseActivity {
                     // 返回到上一级（列表应用图标来源），不是直接退回设置
                     .setNegativeButton("返回", (d2, w2) -> showIconThemeDialog())
                     .create();
+            e.setOnDismissListener(dialog -> onSettingsSubClosed("icon_pack"));
             e.show();
             Ui.roundAlertDialog(e);
             applySettingsAlignment(e);
@@ -18195,6 +18457,7 @@ public class FreezeListActivity extends BaseActivity {
                 // 返回到上一级（主题图标来源），不是直接退回设置
                 .setNegativeButton("返回", (d2, w2) -> showIconThemeDialog())
                 .create();
+        d.setOnDismissListener(dialog -> onSettingsSubClosed("icon_pack"));
         d.show();
         Ui.roundAlertDialog(d);
         applySettingsAlignment(d);
@@ -18594,6 +18857,7 @@ public class FreezeListActivity extends BaseActivity {
 
     /** 列数改成点选：4–8 列，选完立即生效。 */
     private void showColumnsDialog(final Runnable onChanged) {
+        settingsSubKey = "columns";
         final int[] values = {4, 5, 6, 7, 8};
         final AlertDialog[] holder = new AlertDialog[1];
         android.widget.BaseAdapter adapter = new android.widget.BaseAdapter() {
@@ -18643,6 +18907,7 @@ public class FreezeListActivity extends BaseActivity {
                 .setNegativeButton("返回", null)
                 .create();
         holder[0] = d;
+        d.setOnDismissListener(dialog -> onSettingsSubClosed("columns"));
         d.show();
         Ui.roundAlertDialog(d);
         applySettingsAlignment(d);
@@ -18662,6 +18927,7 @@ public class FreezeListActivity extends BaseActivity {
     }
 
     private void showIconStyleDialog() {
+        settingsSubKey = "icon_style";
         final AlertDialog[] holder = new AlertDialog[1];
         final int current = iconStyleIndex();
         android.widget.BaseAdapter adapter = new android.widget.BaseAdapter() {
@@ -18724,6 +18990,7 @@ public class FreezeListActivity extends BaseActivity {
                 .setNegativeButton("返回", null)
                 .create();
         holder[0] = d;
+        d.setOnDismissListener(dialog -> onSettingsSubClosed("icon_style"));
         d.show();
         Ui.roundAlertDialog(d);
         applySettingsAlignment(d);
@@ -18926,6 +19193,7 @@ public class FreezeListActivity extends BaseActivity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        pairManagerScroll = sv;
         sv.addView(col);
         root.addView(sv);
 
@@ -19090,6 +19358,7 @@ public class FreezeListActivity extends BaseActivity {
             onSheetClosed("pair");
             if (pairManagerDialog == dialog) {
                 pairManagerDialog = null;
+                pairManagerScroll = null;
             }
         });
         renderList[0].run();
@@ -22041,6 +22310,7 @@ public class FreezeListActivity extends BaseActivity {
         listBox.setOrientation(LinearLayout.VERTICAL);
         MaxHeightScrollView sv = new MaxHeightScrollView(this,
                 (int) (getResources().getDisplayMetrics().heightPixels * 0.58f));
+        hiddenManagerScroll = sv;
         sv.setVerticalScrollBarEnabled(false);
         sv.addView(listBox, new android.widget.ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -22230,6 +22500,7 @@ public class FreezeListActivity extends BaseActivity {
             onSheetClosed("hidden");
             if (hiddenManagerDialog == dialog) {
                 hiddenManagerDialog = null;
+                hiddenManagerScroll = null;
             }
         });
         renderList[0].run();
@@ -22549,6 +22820,7 @@ public class FreezeListActivity extends BaseActivity {
         listBox.setOrientation(LinearLayout.VERTICAL);
         MaxHeightScrollView sv = new MaxHeightScrollView(this,
                 (int) (getResources().getDisplayMetrics().heightPixels * 0.58f));
+        whitelistManagerScroll = sv;
         sv.setVerticalScrollBarEnabled(false);
         sv.addView(listBox, new android.widget.ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -22739,6 +23011,7 @@ public class FreezeListActivity extends BaseActivity {
             onSheetClosed("whitelist");
             if (whitelistManagerDialog == dialog) {
                 whitelistManagerDialog = null;
+                whitelistManagerScroll = null;
             }
         });
         renderList[0].run();
@@ -22839,6 +23112,7 @@ public class FreezeListActivity extends BaseActivity {
         listBox.setOrientation(LinearLayout.VERTICAL);
         MaxHeightScrollView sv = new MaxHeightScrollView(this,
                 (int) (getResources().getDisplayMetrics().heightPixels * 0.58f));
+        tombManagerScroll = sv;
         sv.setVerticalScrollBarEnabled(false);
         sv.addView(listBox, new android.widget.ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -23028,6 +23302,7 @@ public class FreezeListActivity extends BaseActivity {
             if (tombExemptManagerDialog == dialog) {
                 tombExemptManagerDialog = null;
                 tombExemptManagerRefresh = null;
+                tombManagerScroll = null;
             }
         });
         renderList[0].run();
@@ -28969,6 +29244,18 @@ public class FreezeListActivity extends BaseActivity {
             w.setGravity(Gravity.CENTER);
         }
         privDialog = dialog;
+        privDialogOpen = true;
+        privDialogExtra = extra;
+        dialog.setOnDismissListener(d -> {
+            if (privDialog == dialog) {
+                privDialog = null;
+                // 切深浅重建时系统会关掉旧窗口：这一下不算用户关掉，保留标记给新实例重开
+                if (!isChangingConfigurations()) {
+                    privDialogOpen = false;
+                    privDialogExtra = null;
+                }
+            }
+        });
         dialog.show();
         applySettingsSurfaceAlpha(dialog);
     }
