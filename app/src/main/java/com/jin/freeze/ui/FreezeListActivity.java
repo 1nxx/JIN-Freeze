@@ -3710,10 +3710,13 @@ public class FreezeListActivity extends BaseActivity {
         // 否则整块头部比参考图低约 36dp（实测标题 91.6dp → 参考 55.8dp）。
         card.setPadding(0, Ui.dp(this, 5), 0, Ui.dp(this, 4));
 
-        // 顶栏高度按参考图：标题 55.8dp、副标题 93.9dp、搜索框 129.2dp 反推得 78dp
+        // 顶栏高度按参考图：标题 55.8dp、副标题 93.9dp、搜索框 129.2dp 反推得 78dp。
+        // 用户 22:05「副标到搜索框行距不美观」：78 → 72dp，副标题→搜索框
+        // 由 22dp（头内余量 10 + 容器 paddingTop 12）收到 16dp；标题 / 副标题
+        // 都是顶部锚定，位置不动，只有头底边（连带搜索框）上移 6dp。
         header.setBackground(null);
         ViewGroup.LayoutParams hlp = header.getLayoutParams();
-        hlp.height = Ui.dp(this, 78);
+        hlp.height = Ui.dp(this, 72);
         header.setLayoutParams(hlp);
 
         if (titleView != null) {
@@ -3742,7 +3745,10 @@ public class FreezeListActivity extends BaseActivity {
             slp.width = FrameLayout.LayoutParams.WRAP_CONTENT;
             slp.height = FrameLayout.LayoutParams.WRAP_CONTENT;
             slp.gravity = Gravity.START | Gravity.TOP;
-            slp.leftMargin = Ui.dp(this, 22);
+            // 用户 21:50「标题下面的已压制往里移一点点」：22dp → 24dp，
+            // 只往右收 2dp 的微调。胶囊浮层以本 View 为 anchor 计算 xOff，
+            // 会自动跟着一起移动，无需单独调整对齐。
+            slp.leftMargin = Ui.dp(this, 24.5f);   // 22:29 用户「已压制往右移0.5dp」
             slp.topMargin = Ui.dp(this, 52);
             sub.setLayoutParams(slp);
             updateDianzangSubtitle();
@@ -3785,15 +3791,13 @@ public class FreezeListActivity extends BaseActivity {
             // 尺寸改完后按当前皮肤档位重刷一次默认底色，避免残留上一次的纯白框
             applySearchSurface();
         }
-        // 参考图：搜索框底 173.0dp → 「用户应用」文字顶 200.3dp，视觉间距 27.3dp。
-        // 标签 TextView 自带 8dp 上 padding（refreshTabs 里 label.setPadding(2,8,2,8)），
-        // 且 14sp 文字自身还有约 3dp ascent 留白，所以可见文字顶 = marginTop + 8 + 3。
-        // 实测：25dp → 33dp（用户反馈「距离没正确」）；19dp → 30.2dp；
-        // 收口到 16dp → 27.2dp，贴合参考图 27.3dp。
+        // 参考图原口径：搜索框底 → 「用户应用」文字顶 27.3dp（topMargin 16dp 推得）。
+        // 用户 22:05「搜索框到标签页行距不美观」：16 → 10dp，视觉收到约 21dp，
+        // 与副标题→搜索框新间距 16dp 的节奏接近（标签自带 8dp padding + 3dp ascent）。
         View tabRow = findViewById(R.id.tab_row);
         if (tabRow != null) {
             LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams) tabRow.getLayoutParams();
-            tlp.topMargin = Ui.dp(this, 16);
+            tlp.topMargin = Ui.dp(this, 10);
             tabRow.setLayoutParams(tlp);
         }
     }
@@ -3890,6 +3894,14 @@ public class FreezeListActivity extends BaseActivity {
         if (lsposedAlive == null && !serviceDotPingSent) {
             serviceDotPingSent = true;
             sendBroadcast(new Intent(SwipeFreeze.ACTION_STATUS_PING).setPackage("android"));
+            // 兜底：1.5s 还没等到 pong 就按离线收口并重刷，否则 LSPosed 真离线时
+            // 探测中状态会永远压住胶囊（用户 21:55「冷启动会误弹未激活胶囊」的补集）。
+            main.postDelayed(() -> {
+                if (lsposedAlive == null) {
+                    lsposedAlive = false;
+                    updateDianzangSubtitle();
+                }
+            }, 1500);
         }
         int total = items == null ? 0 : items.size();
         int on = 0;
@@ -3973,6 +3985,8 @@ public class FreezeListActivity extends BaseActivity {
     /** 状态点下方的小胶囊浮层；lastHintShownState 防止副标题反复刷新时重复弹。 */
     private android.widget.PopupWindow serviceHintPopup;
     private int lastHintShownState;
+    /** 胶囊上次挂载时的横向偏移：计数 / 权限词变化会让状态点移动，变了要重新对位。 */
+    private int lastHintXOff;
 
     /**
      * 副标题后缀：按「当前真正生效」的授权显示，
@@ -4031,12 +4045,22 @@ public class FreezeListActivity extends BaseActivity {
             dismissServiceHintPopupByCode();
             return;
         }
+        // LSPosed 探测中（ping 已发、pong 未回）不弹：冷启动会先把在线的 LSPosed
+        // 误报成「未激活」（用户 21:55 反馈），等 pong / 1.5s 超时重刷后再弹。
+        // Shizuku 是同步 pingBinder 不存在探测窗口，不受影响。
+        if (lsposedAlive == null && lspFrameworkPresent()) {
+            return;
+        }
         // 用户点过 ✕：本次开机内同状态不再显示（重启 / 红黄互变才恢复）
         if (serviceHintDismissed(state)) {
             return;
         }
-        if (serviceHintPopup != null && state == lastHintShownState) {
-            return;   // 正常显示中，别重复弹
+        // 量出状态点当前的目标 xOff（与 showServiceHintPopup 里的公式保持一致）：
+        // 计数 0/0 → 15/15、权限词刷新都会让点横向移动，弹着时位置变了必须重新挂，
+        // 否则胶囊留在旧位置、和上面的点对不上（用户 21:55「还是没对齐」的根因）。
+        final int xOff = hintXOffFor(anchor, dotAt);
+        if (serviceHintPopup != null && state == lastHintShownState && xOff == lastHintXOff) {
+            return;   // 位置没变，别重复弹
         }
         // 用户 19:39「只要我没点 x，就不能消失」：浮层若被系统通知 / 窗口重建
         // 挤掉（不是用户点的 ✕），下一次刷新就重新挂回来。
@@ -4047,12 +4071,27 @@ public class FreezeListActivity extends BaseActivity {
             if (serviceHintDismissed(state)) {
                 return;
             }
-            if (serviceHintPopup != null && state == lastHintShownState) {
+            if (serviceHintPopup != null && state == lastHintShownState
+                    && xOff == lastHintXOff) {
                 return;
             }
             showServiceHintPopup(state, anchor, dotAt);
             lastHintShownState = state;
+            lastHintXOff = xOff;
         });
+    }
+
+    /** 胶囊横向偏移：状态点文字宽度 − 胶囊左内边距，让胶囊里的小点正对副标题的点。 */
+    private int hintXOffFor(TextView anchor, int dotAt) {
+        int dotX = 0;
+        if (dotAt > 0 && dotAt <= anchor.getText().length()) {
+            dotX = (int) anchor.getPaint().measureText(anchor.getText(), 0, dotAt);
+        }
+        // 胶囊内小点竖直对齐副标题状态点：小点圆心 = xOff + 胶囊左内边距 + 点半径，
+        // 副标题点圆心 = dotX + 点半径；两枚点同径，所以 xOff 必须减去胶囊左内边距。
+        // 这个值必须与 showServiceHintPopup 里的 padH 同步（22:17 缩档后为 5dp，
+        // 之前残留 6dp 导致胶囊整体偏左 1dp，用户 22:21「胶囊对齐红点」）。
+        return Math.max(0, dotX - Ui.dp(this, 5));
     }
 
     /** 构建并弹出胶囊：圆角 22dp、半透明底 + 淡亮边 + elevation，沿用 FrozenTip 配色。 */
@@ -4077,22 +4116,26 @@ public class FreezeListActivity extends BaseActivity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
-        // 用户 19:43「胶囊再小点」：字号 / 内边距 / 圆角全部收一档，压成扁胶囊
-        // 用户 19:48「收一下两边的胶囊的宽度」：左右内边距各收一档，别留太多空
-        int padH = Ui.dp(this, 6);
-        int padV = Ui.dp(this, 2);
-        box.setPadding(padH, padV, Ui.dp(this, 6), padV);
+        // 尺寸沿革：22:17 最缩档（正文 9sp / ✕ 8sp / padV 1dp / 圆角 7dp）→
+        // 22:24 回半档 10sp → 22:26 用户「还是恢复之前的吧」→ 定格在 22:17 最缩档。
+        // padH 保持 5dp（hintXOffFor 对位公式与它同源，动它会破坏点对齐）。
+        int padH = Ui.dp(this, 5);
+        int padV = Ui.dp(this, 1);
+        box.setPadding(padH, padV, Ui.dp(this, 5), padV);
         android.graphics.drawable.GradientDrawable bg =
                 new android.graphics.drawable.GradientDrawable();
         bg.setColor(TipStyle.bg(this));
-        bg.setCornerRadius(Ui.dp(this, 13));
+        bg.setCornerRadius(Ui.dp(this, 7));
         bg.setStroke(Ui.dp(this, 1), TipStyle.edge(this));
         box.setBackground(bg);
 
         TextView body = new TextView(this);
         body.setText(tip);
-        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        body.setTextColor(TipStyle.text(this));
+        // 字号定格 9sp（22:24 曾回半档 10sp，22:26 恢复）。
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        // 用户 22:14「文字颜色用 Root 那个灰色」：与副标题授权词同色（text_secondary），
+        // 不再用 TipStyle.text 的自适应配色，让胶囊融进页头文字体系。
+        body.setTextColor(getColor(R.color.text_secondary));
         body.setIncludeFontPadding(false);
         body.setLineSpacing(0, 1f);
         // 左侧状态色小点（黄 / 红，与副标题那枚点同色），把胶囊和状态点关联起来
@@ -4103,19 +4146,18 @@ public class FreezeListActivity extends BaseActivity {
         int d = Ui.dp(this, 4);
         dot.setBounds(0, 0, d, d);
         body.setCompoundDrawables(dot, null, null, null);
-        body.setCompoundDrawablePadding(Ui.dp(this, 4));
+        body.setCompoundDrawablePadding(Ui.dp(this, 3));
         box.addView(body, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView close = new TextView(this);
         close.setText("✕");
-        // 用户 19:50「胶囊的 x，小一些」：比正文 10sp 再小一档，
-        // 收窄视觉存在感；胶囊高度仍由 body 决定，布局 / 对齐不受影响。
-        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
-        close.setTextColor(TipStyle.text(this));
+        // ✕ 定格 7sp（22:28 用户指定；正文仍 9sp）。
+        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 7);
+        close.setTextColor(getColor(R.color.text_secondary));
         close.setIncludeFontPadding(false);
-        close.setPadding(Ui.dp(this, 5), 0, 0, 0);
+        close.setPadding(Ui.dp(this, 4), 0, 0, 0);
         close.setOnClickListener(v -> {
             // 只有这里算「用户关闭」：写关闭记录后再收起
             dismissServiceHint(state);
@@ -4140,19 +4182,18 @@ public class FreezeListActivity extends BaseActivity {
         pw.setOnDismissListener(() -> serviceHintPopup = null);
         serviceHintPopup = pw;
 
-        // 定位到状态点正下方：用 Paint 直接量出「·」之前的文字宽度，
-        // 不依赖 getLayout()（setText 后布局可能尚未生成，会量成 0 导致气泡偏到最左）
-        int dotX = 0;
-        if (dotAt > 0 && dotAt <= anchor.getText().length()) {
-            dotX = (int) anchor.getPaint().measureText(anchor.getText(), 0, dotAt);
-        }
-        // 胶囊内那枚小点要与副标题状态点竖直对齐：两枚点直径相同，
-        // ImageSpan 按左边缘绘制，只要 xOff + padH = dotX 中心就自然对齐。
-        // 旧公式多减了 d/2，像素实测胶囊点偏左 6px（用户 19:47「点和点没对齐」）。
-        // 黄点时小点随状态色变黄，对齐算法不变。
-        int xOff = Math.max(0, dotX - padH);
+        // 定位到状态点正下方：统一走 hintXOffFor()（用 Paint 量「·」之前的文字宽度，
+        // 不依赖 getLayout()——setText 后布局可能尚未生成，会量成 0 导致气泡偏到最左）。
+        // 重复弹（文字变化重新对位）时也走同一公式，避免两处口径漂移。
+        int xOff = hintXOffFor(anchor, dotAt);
         // 用户 19:43「不要入侵搜索框，最大限度在搜索框最上沿」：
-        // 量出胶囊实际高度，把底边正好卡在搜索框上沿之上（留 2dp 空隙）。
+        // 量出胶囊实际高度，把底边卡在搜索框上沿。
+        // 用户 22:13「胶囊下移一点，挡一点root标识了」：行距收到 16dp 后
+        // 胶囊（约 17dp）塞不进副标题→搜索框的空隙，顶部压住「Root」词。
+        // 底边从「上沿上方 2dp」改为「压进框内 2dp」，整体下移 4dp 让开副标题文字；
+        // 用户 22:21「胶囊不要入侵搜索框，最大限度在搜索框最上沿」：
+        // 底边正好贴在搜索框上沿（不压进去、不留缝）。
+        // 用户 22:23「胶囊往上移3dp」：整体上移 3dp，顶部略入副标题下缘。
         box.measure(android.view.View.MeasureSpec.UNSPECIFIED,
                 android.view.View.MeasureSpec.UNSPECIFIED);
         int capsuleH = box.getMeasuredHeight();
@@ -4164,7 +4205,7 @@ public class FreezeListActivity extends BaseActivity {
             anchor.getLocationOnScreen(subLoc);
             search.getLocationOnScreen(searchLoc);
             int subBottom = subLoc[1] + anchor.getHeight();
-            yOff = searchLoc[1] - subBottom - capsuleH - Ui.dp(this, 2);
+            yOff = searchLoc[1] - subBottom - capsuleH - Ui.dp(this, 3);
         }
         try {
             pw.showAsDropDown(anchor, xOff, yOff);
