@@ -135,6 +135,7 @@ framework-stubs/  # 编译期用的隐藏 API 桩（TaskStackListener），不�
 - 冰箱（IceBox）
 - 雹（Hail）
 - Thanox
+- 冻结管家@km_lj
 
 ## 免责声明
 
