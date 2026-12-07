@@ -87,7 +87,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -110,8 +109,6 @@ import java.util.regex.Pattern;
 import java.util.zip.Deflater;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 /**
  * 冻结列表：用户自选的名单，支持一键冻结/解冻整份名单。
@@ -393,14 +390,6 @@ public class FreezeListActivity extends BaseActivity {
     private static final String KEY_SHOW_FROZEN_TIP = "show_frozen_toast";
     /** 「去掉 toast 提示」：勾选后凚 内所有 toast / 自绘短提示都不再显示。 */
     private static final String KEY_HIDE_TOASTS = "hide_toasts";
-    /** 诊断包用：最近一次冻结/解冻的命令、返回与时间。 */
-    private static final String KEY_DIAG_CMD = "diag_last_cmd";
-    private static final String KEY_DIAG_OUT = "diag_last_out";
-    private static final String KEY_DIAG_AT = "diag_last_at";
-    /** 操作流水：JSON 数组，最多 20 条，冻结/解冻/暂停共用。 */
-    private static final String KEY_DIAG_HIST = "diag_hist";
-    /** 诊断包落地目录：下载目录下的「凚/诊断包」。 */
-    private static final String DIAG_DIR = "/storage/emulated/0/Download/凚/诊断包";
     /** 桌面图标进入的形态：true=全屏冻结列表，false=半屏面板（默认）。 */
     private static final String KEY_FULLSCREEN_OPEN = "fullscreen_open";
     /** 半屏上方非面板区域的遮罩强度：0=近乎全透明，100=最模糊；只作用于半屏。 */
@@ -660,8 +649,6 @@ public class FreezeListActivity extends BaseActivity {
     private boolean pickerOpen;
 
     private boolean working;
-    /** 诊断包生成中：连续点按 logo 只跑一次，避免生成多份重复 zip。 */
-    private boolean diagExporting;
     private boolean editMode;
     /** 移除模式下点红标是否同时解冻（长按减号选「移除列表并解冻」时为 true）。 */
     private boolean editUnfreeze;
@@ -1133,6 +1120,8 @@ public class FreezeListActivity extends BaseActivity {
         setContentView(panelMode
                 ? R.layout.activity_freeze_list_panel
                 : R.layout.activity_freeze_list);
+        // 不透明品牌入口保留在透明列表窗口下方；目标页完成首帧预绘制后再移除入口层。
+        LaunchActivity.dismissAfterFirstFrame(this);
         // 权限行要区分「只激活 LSPosed」：模块在 system_server 回 pong 证明在线
         androidx.core.content.ContextCompat.registerReceiver(this, statusReceiver,
                 new IntentFilter(SwipeFreeze.ACTION_STATUS_PONG),
@@ -3277,6 +3266,8 @@ public class FreezeListActivity extends BaseActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        // singleTask 命中已有窗口时不会走 onCreate，仍需在新 Intent 的首轮重绘后交接入口层。
+        LaunchActivity.dismissAfterFirstFrame(this);
         // singleTask 复用时窗口不重建：这里补播过渡，保证第 N 次拉起和第 1 次是同一条节奏
         if (panelMode && intent != null && intent.getBooleanExtra(EXTRA_PLAY_INTRO, false)) {
             intent.removeExtra(EXTRA_PLAY_INTRO);
@@ -4053,13 +4044,19 @@ public class FreezeListActivity extends BaseActivity {
         }
         settingsDialog = null;
         boolean hideTarget = prefs().getBoolean(KEY_PANEL_HIDE_RECENTS, false);
-        Class<?> next = toFull
-                ? (hideTarget ? FreezeListHiddenActivity.class : FreezeListActivity.class)
-                : (hideTarget ? FreezePanelHiddenActivity.class : FreezePanelActivity.class);
-        Intent intent = new Intent(this, next);
-        // 与 2.9.99 一致：瞬时切换（无过渡动画），两条路径（开关开/关）速度相同
-        intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
-        startActivity(intent);
+        if (toFull) {
+            Class<?> next = hideTarget ? FreezeListHiddenActivity.class : FreezeListActivity.class;
+            Intent intent = new Intent(this, next);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            startActivity(intent);
+        } else {
+            Intent intent = new Intent(this, PanelEntryActivity.class)
+                    .putExtra(LaunchActivity.EXTRA_FORCE_PANEL, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            startActivity(intent);
+            finishAndRemoveTask();
+            return;
+        }
         finish();
     }
 
@@ -9547,11 +9544,7 @@ public class FreezeListActivity extends BaseActivity {
                 script.append("pm enable --user ").append(it.userId).append(' ')
                         .append(name).append(" >/dev/null 2>&1; ");
             }
-            if (dhizukuCount > 0) {
-                recordDiagOp("dhizuku:setPackagesSuspended",
-                        "setPackagesSuspended(*, false) × " + dhizukuCount, null);
-            }
-            // 主用户暂停由 CLI（suspender=com.android.shell）建立，pm unsuspend 静默失败；
+// 主用户暂停由 CLI（suspender=com.android.shell）建立，pm unsuspend 静默失败；
             // 先按真值真正撤销，再跑启用脚本，否则解冻后列表仍显示暂停
             if (!suspended.isEmpty()) {
                 Set<String> left = SuspendSupport.unsuspendBatch(this, suspended);
@@ -9718,11 +9711,7 @@ public class FreezeListActivity extends BaseActivity {
                     script.append("pm enable --user ").append(item.userId).append(' ')
                             .append(name).append(" >/dev/null 2>&1; ");
                 }
-                if (dhizukuCount > 0) {
-                    recordDiagOp("dhizuku:setPackagesSuspended",
-                            "setPackagesSuspended(*, false) × " + dhizukuCount, null);
-                }
-                if (!suspended.isEmpty()) {
+if (!suspended.isEmpty()) {
                     Set<String> left = SuspendSupport.unsuspendBatch(this, suspended);
                     Set<String> next = SuspendSupport.cached(this);
                     next.removeAll(suspended);
@@ -10097,7 +10086,6 @@ public class FreezeListActivity extends BaseActivity {
         final boolean wasFrozen = it.frozen && !it.hidden;
         IO.execute(() -> {
             HideSupport.Result r = HideSupport.hide(this, packagePart(it.pkg), it.userId);
-            recordHideOp(r, it.pkg, true);
             if (r.ok) {
                 if (!wasFrozen && it.userId == 0) {
                     // pm hide 会结束进程，划卡/锁屏通道可能抢在隐藏生效前把它停用；
@@ -10146,7 +10134,6 @@ public class FreezeListActivity extends BaseActivity {
         working = true;
         IO.execute(() -> {
             HideSupport.Result r = HideSupport.unhide(this, packagePart(it.pkg), it.userId);
-            recordHideOp(r, it.pkg, false);
             final boolean ok = r.ok;
             main.post(() -> {
                 working = false;
@@ -10329,12 +10316,10 @@ public class FreezeListActivity extends BaseActivity {
                 String error;
                 if (it.hidden) {
                     HideSupport.Result r = HideSupport.unhide(this, packagePart(it.pkg), it.userId);
-                    recordHideOp(r, it.pkg, false);
                     ok = r.ok;
                     error = r.message;
                 } else if (hide) {
                     HideSupport.Result r = HideSupport.hide(this, packagePart(it.pkg), it.userId);
-                    recordHideOp(r, it.pkg, true);
                     ok = r.ok;
                     error = r.message;
                     if (ok) {
@@ -10470,8 +10455,6 @@ public class FreezeListActivity extends BaseActivity {
                 enableBeforeSuspend(Collections.singletonList(packagePart(it.pkg)));
                 r = SuspendSupport.suspend(this, packagePart(it.pkg), it.label);
                 ok = suspendApplied(it.pkg, r);
-                recordDiagOp(suspendDiagChannel("单次暂停"),
-                        SuspendSupport.suspendCommand(packagePart(it.pkg), it.label), r);
                 if (ok) {
                     suspendedNow = true;
                     SuspendSupport.remember(this, Collections.singleton(packagePart(it.pkg)));
@@ -10491,8 +10474,6 @@ public class FreezeListActivity extends BaseActivity {
                         || DhizukuGate.only(this) || AuthMode.isDhizuku(this));
                 if (blocked) {
                     PrivShell.Result s = SuspendSupport.suspend(this, packagePart(it.pkg), it.label);
-                    recordDiagOp(suspendDiagChannel("降级暂停"),
-                            SuspendSupport.suspendCommand(packagePart(it.pkg), it.label), s);
                     if (suspendApplied(it.pkg, s)) {
                         ok = true;
                         suspendedNow = true;
@@ -10925,7 +10906,6 @@ public class FreezeListActivity extends BaseActivity {
                 for (String pkg : missing) {
                     SuspendSupport.suspend(this, pkg, labelOf(pkg));
                 }
-                recordDiagOp("单次暂停", "SuspendCli × " + missing.size(), null);
                 suspended = SuspendSupport.suspendedAmong(candidates);
             }
             SuspendSupport.remember(this, suspended);
@@ -12344,7 +12324,7 @@ public class FreezeListActivity extends BaseActivity {
 
     /**
      * 进入凚时检查「系统解冻→我们回冻」统计：近 30 分钟同一应用达到阈值就提示加入不执行即停。
-     * 数据来自模块写下的 /data/system/jin_thaw_stats.json，与 FreezeProbe 的解冻 reason 统计同源。
+     * 数据来自模块写下的 /data/system/jin_thaw_stats.json，与系统 thaw 回调统计同源。
      */
     private void checkThawAlert() {
         if (thawAlertShown || SwipeFreeze.tombMode(this).isEmpty()) {
@@ -21161,7 +21141,6 @@ public class FreezeListActivity extends BaseActivity {
                     final boolean wasFrozen = it.frozen && !it.hidden;
                     IO.execute(() -> {
                         HideSupport.Result r = HideSupport.hide(this, packagePart(it.pkg), it.userId);
-                        recordHideOp(r, it.pkg, true);
                         if (r.ok && !wasFrozen && it.userId == 0) {
                             // 与列表里点「隐藏」一致：等隐藏生效后再恢复启用，避免变成冻结
                             android.os.SystemClock.sleep(600);
@@ -21642,13 +21621,7 @@ public class FreezeListActivity extends BaseActivity {
                 o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), logoRadius);
             }
         });
-        // 长按 logo：一键导出诊断包（设备/ROM、设置快照、logcat+hook tag、
-        // 名单冻结状态、hook 配置真值、LSPosed 作用域、操作流水），不再单独做「日志包」
-        icon.setOnLongClickListener(v -> {
-            exportDiagnostics();
-            return true;
-        });
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
+LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
                 Ui.dp(this, 56), Ui.dp(this, 56));
         iconLp.gravity = Gravity.CENTER_HORIZONTAL;
         card.addView(icon, iconLp);
@@ -22030,1307 +22003,6 @@ public class FreezeListActivity extends BaseActivity {
         } catch (PackageManager.NameNotFoundException e) {
             return "版本未知";
         }
-    }
-
-    // ---------------- 诊断包（关于页长按 logo） ----------------
-
-    /**
-     * 长按关于页 logo：一键收集设备/ROM、凚版本与偏好、最近 5 分钟 logcat、
-     * 最近一次冻结/解冻的命令与返回，打包成 zip 落到 Download/凚/诊断包。
-     * 名单类偏好只记数量，其余字符串里的包名做短哈希，不收集账号等隐私。
-     */
-    private void exportDiagnostics() {
-        if (diagExporting) {
-            return;
-        }
-        diagExporting = true;
-        toast("正在生成诊断包…");
-        JinApp.IO.execute(() -> {
-            File cache = new File(getCacheDir(), "diag");
-            String err = null;
-            File saved = null;
-            String name = "凚诊断_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-                    .format(new Date()) + ".zip";
-            try {
-                deleteRecursively(cache);
-                if (!cache.exists() && !cache.mkdirs()) {
-                    throw new IOException("无法创建缓存目录");
-                }
-                writeDiagFile(new File(cache, "device_info.txt"), buildDiagDeviceInfo());
-                writeDiagFile(new File(cache, "theme_icon.txt"), buildDiagThemeIcon(cache));
-                writeDiagFile(new File(cache, "prefs.txt"), buildDiagPrefs());
-                writeDiagFile(new File(cache, "logcat_5min.txt"), collectDiagLogcat());
-                writeDiagFile(new File(cache, "last_pm.txt"), buildDiagLastPm());
-                writeDiagFile(new File(cache, "freeze_state.txt"), buildDiagFreezeState());
-                writeDiagFile(new File(cache, "tomb_lite.txt"), TombCapability.buildReport(this));
-                writeDiagFile(new File(cache, "hide_state.txt"), buildDiagHideState());
-                writeDiagFile(new File(cache, "freeze_actions.txt"), buildDiagActions());
-                writeDiagFile(new File(cache, "说明.txt"), buildDiagReadme());
-                File zip = new File(getCacheDir(), name);
-                zipDiagDir(cache, zip);
-                saved = saveDiagZip(zip, name);
-                zip.delete();
-            } catch (Exception e) {
-                err = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            }
-            deleteRecursively(cache);
-            final File f = saved;
-            final String msg = err;
-            main.post(() -> {
-                diagExporting = false;
-                if (isFinishing() || isDestroyed()) {
-                    return;
-                }
-                if (f == null) {
-                    compactCard("诊断包导出失败",
-                            "写入 " + DIAG_DIR + " 失败：" + msg,
-                            null, new String[]{"知道了"}, new Runnable[]{null});
-                    return;
-                }
-                compactCard("诊断包已导出", f.getAbsolutePath()
-                                + "\n\n包含：设备与 ROM 信息、主题图标专项（桌面/主题包、"
-                                + "主题设置键、名单内示例图标 PNG）、设置快照、最近 5 分钟 logcat"
-                                + "（含 hook 专用 tag）、名单应用冻结状态、hook 配置真值、"
-                                + "即停Lite 专项（四种方式能力探测、cgroup 布局与可写性、"
-                                + "hook 加载时间、失败原因）、"
-                                + "LSPosed 作用域、隐藏应用真值、Shizuku/Dhizuku 通道、"
-                                + "最近 50 条操作流水（含隐藏操作）。"
-                                + "\n不收集：账号、IMEI、手机号、通讯录权限；不含名单外的应用。",
-                        null, new String[]{"关闭", "复制路径"}, new Runnable[]{null, () -> {
-                            android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                                    getSystemService(CLIPBOARD_SERVICE);
-                            cm.setPrimaryClip(ClipData.newPlainText("诊断包路径", f.getAbsolutePath()));
-                            toast("路径已复制");
-                        }});
-            });
-        });
-    }
-
-    /** 落盘到 Download/凚/诊断包：先直接写，没有「所有文件访问」时交给 root/Shizuku 复制。 */
-    private File saveDiagZip(File zip, String name) throws IOException {
-        File dir = new File(DIAG_DIR);
-        File target = new File(dir, name);
-        try {
-            if (!dir.exists() && !dir.mkdirs()) {
-                throw new IOException("无法创建 " + DIAG_DIR);
-            }
-            FileInputStream in = new FileInputStream(zip);
-            FileOutputStream out = new FileOutputStream(target);
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
-            }
-            in.close();
-            out.close();
-            return target;
-        } catch (Exception direct) {
-            PrivShell.Result r = PrivShell.exec("mkdir -p '" + DIAG_DIR + "' && cp -f '"
-                    + zip.getAbsolutePath() + "' '" + target.getAbsolutePath()
-                    + "' && chmod 666 '" + target.getAbsolutePath() + "'", 30);
-            if (r != null && r.code == 0) {
-                return target;
-            }
-            throw new IOException("直接写入失败（" + direct.getMessage()
-                    + "），root/Shizuku 复制也失败");
-        }
-    }
-
-    /** 设备与 ROM 信息：Build 字段、屏幕、shell 通道、LSPosed 状态、桌面包名版本、getprop 节选。 */
-    private String buildDiagDeviceInfo() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("导出时间: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-                .format(new Date())).append('\n');
-        sb.append("凚版本: ").append(aboutVersionText()).append('\n');
-
-        sb.append('\n').append("[设备]\n");
-        sb.append("厂商: ").append(Build.MANUFACTURER).append('\n');
-        sb.append("品牌: ").append(Build.BRAND).append('\n');
-        sb.append("型号: ").append(Build.MODEL).append('\n');
-        sb.append("设备代号: ").append(Build.DEVICE).append('\n');
-        sb.append("产品: ").append(Build.PRODUCT).append('\n');
-        sb.append("主板/硬件: ").append(Build.BOARD).append(" / ").append(Build.HARDWARE).append('\n');
-        sb.append("ABI: ").append(Arrays.toString(Build.SUPPORTED_ABIS)).append('\n');
-        sb.append("Android: ").append(Build.VERSION.RELEASE)
-                .append("（API ").append(Build.VERSION.SDK_INT).append("）\n");
-        if (Build.VERSION.SDK_INT >= 23) {
-            sb.append("安全补丁: ").append(Build.VERSION.SECURITY_PATCH).append('\n');
-        }
-        sb.append("ROM 版本: ").append(Build.DISPLAY).append(" / ").append(Build.ID)
-                .append(" / ").append(Build.VERSION.INCREMENTAL).append('\n');
-        sb.append("Fingerprint: ").append(Build.FINGERPRINT).append('\n');
-
-        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        Configuration c = getResources().getConfiguration();
-        sb.append('\n').append("[屏幕与显示]\n");
-        sb.append("分辨率: ").append(dm.widthPixels).append('x').append(dm.heightPixels)
-                .append("，density ").append(dm.density)
-                .append("，dpi ").append(dm.densityDpi).append('\n');
-        sb.append("最小宽度: ").append(c.smallestScreenWidthDp).append("dp")
-                .append("，字体缩放 ").append(c.fontScale)
-                .append("，深色模式 ")
-                .append((c.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-                        ? "是" : "否")
-                .append('\n');
-
-        sb.append('\n').append("[权限通道]\n");
-        sb.append("shell 模式: ").append(PrivShell.mode())
-                .append("（").append(PrivShell.label()).append("）\n");
-        PrivShell.Result id = PrivShell.exec("id", 8);
-        sb.append("id: ").append(id == null || id.out == null ? "无返回" : id.out.trim()).append('\n');
-        sb.append("su 二进制: ").append(diagSuPaths()).append('\n');
-
-        sb.append("Shizuku: ").append(diagShizukuLine()).append('\n');
-        sb.append("Dhizuku: ").append(diagDhizukuLine()).append('\n');
-        sb.append("隐藏通道: ").append(diagHideChannelLine()).append('\n');
-        sb.append("专属 Shizuku 服务: ").append(ShizukuLite.ready() ? "已连接" : "未连接")
-                .append("；划卡开关=").append(ShizukuLite.enabled(this))
-                .append("，锁屏开关=").append(ShizukuLite.lockEnabled(this))
-                .append("，锁屏延时=").append(ShizukuLite.lockDelaySeconds(this)).append("s\n");
-        sb.append("LSPosed 模块: ")
-                .append(SwipeFreeze.moduleActive() ? "已生效" : "未生效/未检测到").append('\n');
-
-        sb.append('\n').append("[桌面]\n");
-        try {
-            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
-            android.content.pm.ResolveInfo ri = getPackageManager()
-                    .resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
-            if (ri != null && ri.activityInfo != null) {
-                String lp = ri.activityInfo.packageName;
-                sb.append("桌面包名: ").append(lp).append('\n');
-                sb.append("桌面入口: ").append(ri.activityInfo.name).append('\n');
-                android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(lp, 0);
-                long code = Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
-                sb.append("桌面版本: ").append(pi.versionName)
-                        .append("（vc").append(code).append("）\n");
-            } else {
-                sb.append("桌面: 无法解析\n");
-            }
-        } catch (Exception e) {
-            sb.append("桌面信息读取失败: ").append(e).append('\n');
-        }
-
-        sb.append('\n').append("[系统属性节选]\n");
-        try {
-            PrivShell.Result props = PrivShell.exec("getprop", 15);
-            if (props != null && props.out != null) {
-                int n = 0;
-                for (String line : props.out.split("\\r?\\n")) {
-                    String t = line.trim();
-                    if (!(t.contains("ro.build.") || t.contains("ro.product.")
-                            || t.contains("ro.miui.") || t.contains("ro.soc")
-                            || t.contains("ro.system.") || t.contains("ro.vendor.")
-                            || t.contains("ro.boot.") || t.contains("ro.config.")
-                            || t.contains("persist.sys."))) {
-                        continue;
-                    }
-                    sb.append(t).append('\n');
-                    if (++n >= 240) {
-                        sb.append("…（已截断）\n");
-                        break;
-                    }
-                }
-            }
-        } catch (Exception e) {
-            sb.append("读取失败: ").append(e).append('\n');
-        }
-        return sb.toString();
-    }
-
-    // ---- 诊断包：主题图标专项 ----
-
-    /**
-     * 主题图标专项：记录默认桌面、主题/图标包版本与主题相关 Settings 键，
-     * 并把名单内最多 6 个应用的「主题图标 / 系统图标」各导出一张 PNG。
-     * 用来判断其它 ROM 的主题图标能否通过 LauncherApps 取到。
-     */
-    private String buildDiagThemeIcon(File dir) {
-        StringBuilder sb = new StringBuilder();
-        PackageManager pm = getPackageManager();
-        sb.append("凚 主题图标诊断\n==========\n\n");
-        sb.append("用途: 判断其它 ROM 的主题图标能否被 LauncherApps 取到，便于适配。\n");
-        sb.append("取图方式:\n");
-        sb.append("  主题图标 = ① 系统图标包资源（icon_pack_name 的 appfilter.xml / allApps.xml）→\n");
-        sb.append("             ② ColorOS UxIcon 缓存（/data/oplus/uxicons/{pkg}/）→\n");
-        sb.append("             ③ 回落 LauncherApps.getActivityList(pkg, user).getIcon(0)\n");
-        sb.append("  系统图标 = PackageManager.getApplicationIcon(pkg)\n");
-        int mode = AppIconCache.getMode(this);
-        sb.append("当前设置 = ").append(ICON_THEME_MODE_NAMES[
-                mode >= 0 && mode < ICON_THEME_MODE_NAMES.length ? mode : 0]).append('\n');
-        String sysPack = AppIconCache.systemIconPackName(this);
-        String manualPack = AppIconCache.getIconPackOverride(this);
-        String activePack = AppIconCache.activeIconPack(this);
-        sb.append("系统图标包（icon_pack_name） = ")
-                .append(sysPack == null ? "（未设置）" : sysPack).append('\n');
-        sb.append("选取安装APK图标包 = ")
-                .append(manualPack == null ? "（未指定，跟随系统）" : manualPack).append('\n');
-        sb.append("实际生效图标包 = ")
-                .append(activePack == null ? "（无，走 LauncherApps / UxIcon）" : activePack).append('\n');
-        sb.append("[已装图标包（ADW / GO action 枚举）]\n");
-        List<String[]> iconPacks = AppIconCache.listIconPacks(this);
-        if (iconPacks.isEmpty()) {
-            sb.append("  （未枚举到；若系统已设图标包仍生效，说明该包没声明 THEMES action）\n");
-        } else {
-            for (String[] ip : iconPacks) {
-                sb.append("  ").append(ip[0]).append(" | ").append(ip[1]).append('\n');
-            }
-        }
-        sb.append("样例图标 = 名单内前 6 个应用，每个导出 theme / system 两张 PNG（192×192）\n\n");
-
-        sb.append("[默认桌面]\n");
-        try {
-            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
-            ResolveInfo ri = pm.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
-            if (ri != null && ri.activityInfo != null) {
-                String lp = ri.activityInfo.packageName;
-                sb.append("包名: ").append(lp).append('\n');
-                sb.append("入口: ").append(ri.activityInfo.name).append('\n');
-                try {
-                    PackageInfo pi = pm.getPackageInfo(lp, 0);
-                    long code = Build.VERSION.SDK_INT >= 28
-                            ? pi.getLongVersionCode() : pi.versionCode;
-                    sb.append("版本: ").append(pi.versionName)
-                            .append("（vc").append(code).append("）\n");
-                } catch (Throwable ignored) {
-                    sb.append("版本: 读取失败\n");
-                }
-            } else {
-                sb.append("无法解析默认桌面\n");
-            }
-        } catch (Throwable t) {
-            sb.append("读取失败: ").append(t).append('\n');
-        }
-
-        sb.append("\n[桌面 / 主题 / 图标包相关应用]\n");
-        try {
-            List<PackageInfo> all = pm.getInstalledPackages(0);
-            int n = 0;
-            for (PackageInfo pi : all) {
-                if (pi == null || pi.applicationInfo == null) {
-                    continue;
-                }
-                String p = pi.packageName == null
-                        ? "" : pi.packageName.toLowerCase(Locale.ROOT);
-                if (!(p.contains("launcher") || p.contains("theme") || p.contains("icon")
-                        || p.contains("wallpaper") || p.contains("overlay"))) {
-                    continue;
-                }
-                long code = Build.VERSION.SDK_INT >= 28
-                        ? pi.getLongVersionCode() : pi.versionCode;
-                sb.append(pi.packageName).append(" | ")
-                        .append(pi.applicationInfo.loadLabel(pm)).append(" | ")
-                        .append(pi.versionName).append("（vc").append(code).append("）\n");
-                if (++n >= 40) {
-                    sb.append("…（已截断，共 ").append(all.size()).append(" 个安装包）\n");
-                    break;
-                }
-            }
-            if (n == 0) {
-                sb.append("（没有匹配到桌面 / 主题 / 图标包）\n");
-            }
-        } catch (Throwable t) {
-            sb.append("读取安装包失败: ").append(t).append('\n');
-        }
-
-        sb.append("\n[主题相关设置键]\n");
-        diagSettingsBlock(sb, "system");
-        diagSettingsBlock(sb, "secure");
-        diagSettingsBlock(sb, "global");
-        sb.append("小米 / HyperOS 常用键:\n");
-        diagOneSetting(sb, "system", "customize_icon_init_time");
-        diagOneSetting(sb, "secure", "theme_customization_overlay_packages");
-        diagOneSetting(sb, "system", "theme_icon_pack");
-
-        sb.append("\n[示例应用图标]\n");
-        sb.append("文件命名: icon_<包名>_theme.png / icon_<包名>_system.png\n");
-        List<Item> snapshot;
-        try {
-            snapshot = new ArrayList<>(items);
-        } catch (Throwable t) {
-            snapshot = new ArrayList<>();
-        }
-        int limit = Math.min(6, snapshot.size());
-        if (limit == 0) {
-            sb.append("（名单为空，未导出图标）\n");
-        }
-        // 每个样例包单独采集一段解析日志，覆盖全部 6 个包（不再只采 QQ 一个）
-        StringBuilder allDiag = new StringBuilder();
-        for (int i = 0; i < limit; i++) {
-            Item it = snapshot.get(i);
-            if (it == null || it.pkg == null) {
-                continue;
-            }
-            String pkg = packagePart(it.pkg);
-            String safe = it.pkg.replaceAll("[^a-zA-Z0-9._-]", "_");
-            // 每个包独立 startDiag / takeDiagLog
-            AppIconCache.startDiag();
-            Drawable theme = AppIconCache.loadThemed(this, pkg);
-            if (theme == null) {
-                theme = diagThemedIcon(pkg, it.userId);
-            }
-            String one = AppIconCache.takeDiagLog();
-            allDiag.append("【").append(pkg).append(" ").append(it.label == null ? "" : it.label).append("】\n");
-            if (one == null || one.trim().isEmpty()) {
-                allDiag.append("  （本包未产生解析日志）\n");
-            } else {
-                allDiag.append(one);
-            }
-            allDiag.append("  UxIcon 缓存目录:\n")
-                    .append(AppIconCache.uxIconDirDiag(pkg));
-            Drawable system = null;
-            try {
-                system = pm.getApplicationIcon(pkg);
-            } catch (Throwable ignored) {
-            }
-            boolean wroteTheme = writeDiagIcon(dir, "icon_" + safe + "_theme.png", theme);
-            boolean wroteSystem = writeDiagIcon(dir, "icon_" + safe + "_system.png", system);
-            sb.append("- ").append(it.pkg).append(" | ")
-                    .append(it.label == null ? "" : it.label)
-                    .append(" | 主题图标: ").append(wroteTheme ? "已导出" : "取不到")
-                    .append(" | 系统图标: ").append(wroteSystem ? "已导出" : "取不到")
-                    .append('\n');
-        }
-        // 常见应用抽查：名单里恰好都是冷门包时，用来证明解析链本身没问题
-        sb.append("\n[常见应用主题图标抽查]\n");
-        sb.append("文件命名: common_<包名>_theme.png / common_<包名>_system.png\n");
-        String[][] common = {
-                {"com.tencent.mm", "微信"},
-                {"com.eg.android.AlipayGphone", "支付宝"},
-                {"com.taobao.taobao", "淘宝"},
-                {"com.jingdong.app.mall", "京东"},
-                {"com.dianping.v1", "大众点评"},
-                {"com.sankuai.meituan", "美团"},
-                {"com.xingin.xhs", "小红书"}
-        };
-        int commonHit = 0;
-        for (String[] cp : common) {
-            String cpkg = cp[0];
-            try {
-                pm.getPackageInfo(cpkg, 0);
-            } catch (Throwable notInstalled) {
-                continue;
-            }
-            commonHit++;
-            AppIconCache.startDiag();
-            Drawable ctheme = AppIconCache.loadThemed(this, cpkg);
-            String cdiag = AppIconCache.takeDiagLog();
-            Drawable csystem = null;
-            try {
-                csystem = pm.getApplicationIcon(cpkg);
-            } catch (Throwable ignored) {
-            }
-            boolean wt = writeDiagIcon(dir, "common_" + cpkg + "_theme.png", ctheme);
-            boolean ws = writeDiagIcon(dir, "common_" + cpkg + "_system.png", csystem);
-            sb.append("- ").append(cpkg).append(" | ").append(cp[1])
-                    .append(" | 主题图标: ").append(wt ? "已导出" : "取不到")
-                    .append(" | 系统图标: ").append(ws ? "已导出" : "取不到")
-                    .append('\n');
-            if (cdiag != null && !cdiag.trim().isEmpty()) {
-                sb.append(cdiag);
-            }
-        }
-        if (commonHit == 0) {
-            sb.append("（这些常见应用都没有安装）\n");
-        }
-
-        sb.append("\n[图标包 / UxIcon 解析日志（逐包）]\n");
-        if (allDiag.length() == 0) {
-            sb.append("（本版未启用诊断日志 / 名单为空）\n");
-        } else {
-            sb.append(allDiag);
-        }
-        sb.append("\n适配建议: 把本文件与 icon_*.png 一起发回；如方便再附桌面图标截图和主题名称。\n");
-        return sb.toString();
-    }
-
-    /** 与 AppIconCache.themedIcon 相同的取图路径，单独取一份用于导出。 */
-    private Drawable diagThemedIcon(String pkg, int userId) {
-        try {
-            LauncherApps la = (LauncherApps) getSystemService(LAUNCHER_APPS_SERVICE);
-            if (la == null) {
-                return null;
-            }
-            android.os.UserHandle user;
-            if (userId == 0) {
-                user = android.os.Process.myUserHandle();
-            } else {
-                user = null;
-                try {
-                    java.lang.reflect.Method m =
-                            android.os.UserHandle.class.getMethod("of", int.class);
-                    user = (android.os.UserHandle) m.invoke(null, userId);
-                } catch (Throwable ignored) {
-                }
-                if (user == null) {
-                    return null;
-                }
-            }
-            List<LauncherActivityInfo> list = la.getActivityList(pkg, user);
-            if (list == null) {
-                return null;
-            }
-            for (LauncherActivityInfo info : list) {
-                if (info == null) {
-                    continue;
-                }
-                Drawable d = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                        ? info.getIcon(0)
-                        : info.getIcon(getResources().getDisplayMetrics().densityDpi);
-                if (d != null) {
-                    return d;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    private static boolean writeDiagIcon(File dir, String name, Drawable d) {
-        if (d == null) {
-            return false;
-        }
-        FileOutputStream out = null;
-        try {
-            Bitmap bmp = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bmp);
-            d.setBounds(0, 0, 192, 192);
-            d.draw(canvas);
-            out = new FileOutputStream(new File(dir, name));
-            bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
-            bmp.recycle();
-            return true;
-        } catch (Throwable t) {
-            return false;
-        } finally {
-            try {
-                if (out != null) {
-                    out.close();
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    /** 用 `settings list` 读全部键：不依赖 SDK 里被隐藏的 getAll，root/Shizuku 下都能读。 */
-    private void diagSettingsBlock(StringBuilder sb, String ns) {
-        try {
-            PrivShell.Result r = PrivShell.exec("settings list " + ns, 12);
-            if (r == null || r.out == null) {
-                sb.append(ns).append(": 无返回（可能没有 root/Shizuku 权限）\n");
-                return;
-            }
-            int n = 0;
-            for (String line : r.out.split("\\r?\\n")) {
-                int eq = line.indexOf('=');
-                if (eq <= 0) {
-                    continue;
-                }
-                String key = line.substring(0, eq);
-                String k = key.toLowerCase(Locale.ROOT);
-                if (!(k.contains("theme") || k.contains("icon") || k.contains("launcher")
-                        || k.contains("overlay") || k.contains("style"))) {
-                    continue;
-                }
-                String v = line.substring(eq + 1);
-                if (v.length() > 200) {
-                    v = v.substring(0, 200) + "…";
-                }
-                sb.append(ns).append('.').append(key).append(" = ").append(v).append('\n');
-                if (++n >= 40) {
-                    sb.append("…（该分区已截断）\n");
-                    break;
-                }
-            }
-            if (n == 0) {
-                sb.append(ns).append(": 没有匹配的主题 / 图标相关键\n");
-            }
-        } catch (Throwable t) {
-            sb.append(ns).append(": 读取失败 ").append(t).append('\n');
-        }
-    }
-
-    private void diagOneSetting(StringBuilder sb, String ns, String key) {
-        String v;
-        try {
-            if ("system".equals(ns)) {
-                v = Settings.System.getString(getContentResolver(), key);
-            } else if ("secure".equals(ns)) {
-                v = Settings.Secure.getString(getContentResolver(), key);
-            } else {
-                v = Settings.Global.getString(getContentResolver(), key);
-            }
-        } catch (Throwable t) {
-            v = "读取失败: " + t;
-        }
-        sb.append(ns).append('.').append(key).append(" = ")
-                .append(v == null ? "（未设置）" : v).append('\n');
-    }
-
-    // ---- 诊断包：新功能通道探测（Shizuku / Dhizuku / 隐藏） ----
-
-    private static String diagSuPaths() {
-        String[] paths = {"/system/bin/su", "/system/xbin/su", "/sbin/su",
-                "/su/bin/su", "/debug_ramdisk/su"};
-        StringBuilder sb = new StringBuilder();
-        for (String p : paths) {
-            if (new File(p).canExecute()) {
-                if (sb.length() > 0) {
-                    sb.append('、');
-                }
-                sb.append(p);
-            }
-        }
-        return sb.length() == 0 ? "未发现（su 不存在或不可执行）" : sb.toString();
-    }
-
-    private String diagShizukuLine() {
-        StringBuilder sb = new StringBuilder();
-        try {
-            sb.append("已安装=").append(ShizukuGate.installed(this));
-        } catch (Throwable t) {
-            sb.append("已安装=读取失败");
-        }
-        try {
-            boolean ping = rikka.shizuku.Shizuku.pingBinder();
-            sb.append("，运行=").append(ping);
-            if (ping) {
-                int uid = rikka.shizuku.Shizuku.getUid();
-                sb.append("，已授权=")
-                        .append(rikka.shizuku.Shizuku.checkSelfPermission()
-                                == PackageManager.PERMISSION_GRANTED)
-                        .append("，uid=").append(uid)
-                        .append(uid == 0 ? "(root)" : "(shell/adb)");
-                try {
-                    sb.append("，版本=").append(rikka.shizuku.Shizuku.getVersion());
-                } catch (Throwable ignored) {
-                }
-            }
-        } catch (Throwable t) {
-            sb.append("，探测失败=").append(t.getClass().getSimpleName());
-        }
-        return sb.toString();
-    }
-
-    private String diagDhizukuLine() {
-        StringBuilder sb = new StringBuilder();
-        try {
-            sb.append("已安装=").append(DhizukuGate.installed(this));
-            sb.append("，服务可连=").append(DhizukuGate.available(this));
-            sb.append("，已授权=").append(DhizukuGate.authorized(this));
-            sb.append("，可走暂停/隐藏(only)=").append(DhizukuGate.only(this));
-            sb.append("，API+委托可用(>=8.0)=")
-                    .append(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O);
-        } catch (Throwable t) {
-            sb.append("读取失败=").append(t.getClass().getSimpleName());
-        }
-        return sb.toString();
-    }
-
-    private String diagHideChannelLine() {
-        boolean shizukuRoot = false;
-        try {
-            shizukuRoot = rikka.shizuku.Shizuku.pingBinder()
-                    && rikka.shizuku.Shizuku.checkSelfPermission()
-                    == PackageManager.PERMISSION_GRANTED
-                    && rikka.shizuku.Shizuku.getUid() == 0;
-        } catch (Throwable ignored) {
-        }
-        boolean dhizuku = false;
-        try {
-            dhizuku = DhizukuGate.only(this);
-        } catch (Throwable ignored) {
-        }
-        return "整体可用=" + HideSupport.available(this)
-                + "（root su=" + !"未发现（su 不存在或不可执行）".equals(diagSuPaths())
-                + "，Shizuku(root)=" + shizukuRoot
-                + "，Dhizuku=" + dhizuku
-                + "，模式开关=" + HideSupport.modeOn(this) + "）";
-    }
-
-    /**
-     * 隐藏应用状态：模式开关、通道可用性、hide_keys 账本逐条真值。
-     * 用来区分「没隐藏成功」「隐藏了但打开时临时取消」「隐藏后又被动解除」。
-     */
-    private String buildDiagHideState() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("生成时间: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-                .format(new Date())).append('\n');
-        sb.append("凚版本: ").append(aboutVersionText()).append('\n');
-
-        sb.append("\n【1. 隐藏通道】\n");
-        sb.append("模式开关(hide_mode)=").append(HideSupport.modeOn(this)).append('\n');
-        sb.append("整体可用=").append(HideSupport.available(this)).append('\n');
-        sb.append("root su: ").append(diagSuPaths()).append('\n');
-        sb.append("Shizuku: ").append(diagShizukuLine()).append('\n');
-        sb.append("Dhizuku: ").append(diagDhizukuLine()).append('\n');
-        sb.append("说明: root 与 Shizuku(root) 支持主用户+分身；Dhizuku 只支持主用户。\n");
-
-        sb.append("\n【2. 保护名单（不允许隐藏）】\n");
-        sb.append("凚自身: ").append(getPackageName()).append('\n');
-        sb.append("SystemUI: com.android.systemui\n");
-        try {
-            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
-            android.content.pm.ResolveInfo ri = getPackageManager()
-                    .resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
-            sb.append("当前桌面: ")
-                    .append(ri != null && ri.activityInfo != null
-                            ? ri.activityInfo.packageName : "无法解析")
-                    .append('\n');
-        } catch (Throwable t) {
-            sb.append("当前桌面: 读取失败\n");
-        }
-
-        sb.append("\n【3. hide_keys 账本逐条真值】\n");
-        sb.append("说明: 系统隐藏位=privateFlags HIDDEN；用户意图=账本；\n");
-        sb.append("      打开隐藏应用时会临时取消系统位，所以会出现「意图=是、系统位=否」。\n");
-        Set<String> keys = HideSupport.hiddenIntentKeys(this);
-        List<String> sorted = new ArrayList<>(keys);
-        Collections.sort(sorted);
-        Set<String> listed = new HashSet<>(pkgs());
-        sb.append("账本条目: ").append(sorted.size()).append('\n');
-        int hung = 0, intentOnly = 0, missing = 0;
-        for (String key : sorted) {
-            String pkg = HideSupport.pkgOf(key);
-            int uid = HideSupport.userIdOf(key);
-            String label = labelFor(key);
-            boolean system;
-            try {
-                system = HideSupport.systemHiddenOne(this, pkg, uid);
-            } catch (Throwable t) {
-                system = false;
-            }
-            Boolean intent = null;
-            try {
-                intent = HideSupport.hiddenOne(this, pkg, uid);
-            } catch (Throwable ignored) {
-            }
-            boolean installed = true;
-            boolean enabled = true;
-            String setting = "?";
-            Boolean suspended = null;
-            try {
-                ApplicationInfo ai = getPackageManager().getApplicationInfo(
-                        pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES);
-                enabled = ai.enabled;
-                setting = enabledSettingName(getPackageManager().getApplicationEnabledSetting(pkg));
-                if (uid == 0) {
-                    try {
-                        suspended = getPackageManager().isPackageSuspended(pkg);
-                    } catch (Throwable ignored) {
-                    }
-                }
-            } catch (Throwable t) {
-                installed = false;
-                missing++;
-            }
-            if (system && !Boolean.FALSE.equals(intent)) {
-                hung++;
-            } else if (!system) {
-                intentOnly++;
-            }
-            sb.append("  ").append(key).append(" | ").append(label)
-                    .append(" | 名单内=").append(listed.contains(key) ? "是" : "否")
-                    .append(" | 安装=").append(installed ? "是" : "否")
-                    .append(" | 系统隐藏位=").append(installed ? (system ? "是" : "否") : "-")
-                    .append(" | 用户意图=").append(intent == null ? "读不到" : (intent ? "是" : "否"))
-                    .append(" | enabled=").append(installed ? String.valueOf(enabled) : "-")
-                    .append(" | 设置=").append(setting)
-                    .append(" | suspended=").append(suspended == null ? "-" : String.valueOf(suspended))
-                    .append('\n');
-        }
-        if (sorted.isEmpty()) {
-            sb.append("  （没有隐藏记录）\n");
-        }
-        sb.append("汇总: 系统位真隐藏 ").append(hung)
-                .append("，仅账本意图 ").append(intentOnly)
-                .append("，已卸载 ").append(missing).append('\n');
-        sb.append("判定: 仅账本意图 = 打开过隐藏应用或别处取消了系统隐藏位，点一键冻结会补回隐藏。\n");
-        sb.append("最近隐藏/取消隐藏操作见 freeze_actions.txt（通道以「隐藏:」开头）。\n");
-        return sb.toString();
-    }
-
-    /** 偏好键值：名单类只记数量，其他字符串里的包名统一做短哈希。 */
-    private String buildDiagPrefs() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("凚版本: ").append(aboutVersionText()).append('\n');
-        sb.append("偏好文件: ").append(PREFS).append(".xml\n");
-        sb.append("说明: 名单/标签/白名单/关联等只记数量；其余字符串里的包名替换为短哈希。\n");
-        sb.append("不收集: 账号、IMEI、手机号、完整应用名单原文、通讯录权限。\n\n");
-        Map<String, ?> all = prefs().getAll();
-        List<String> keys = new ArrayList<>(all.keySet());
-        Collections.sort(keys);
-        for (String key : keys) {
-            sb.append(key).append(" = ").append(diagValueText(key, all.get(key))).append('\n');
-        }
-        if (keys.isEmpty()) {
-            sb.append("（没有任何偏好）\n");
-        }
-        return sb.toString();
-    }
-
-    private static String diagValueText(String key, Object v) {
-        if (v == null) {
-            return "null";
-        }
-        if (KEY_DIAG_HIST.equals(key)) {
-            return "（操作流水见 freeze_actions.txt）";
-        }
-        if (v instanceof Set) {
-            return ((Set<?>) v).size() + " 项（内容略）";
-        }
-        if (!(v instanceof String)) {
-            return String.valueOf(v);
-        }
-        String s = (String) v;
-        if (KEY_ORDER.equals(key) || KEY_CUSTOM.equals(key)) {
-            return nonEmptyLines(s) + " 行（内容略）";
-        }
-        if (KEY_SUB_PAIRS.equals(key)) {
-            return nonEmptyLines(s) + " 组（内容略）";
-        }
-        if (KEY_APP_TABS.equals(key) || KEY_TABS.equals(key) || KEY_APP_NAMES.equals(key)) {
-            return diagJsonCount(s);
-        }
-        String masked = maskPackageTokens(s);
-        return masked.length() > 400 ? masked.substring(0, 400) + "…（截断）" : masked;
-    }
-
-    private static int nonEmptyLines(String s) {
-        int n = 0;
-        for (String line : s.split("\\r?\\n")) {
-            if (!line.trim().isEmpty()) {
-                n++;
-            }
-        }
-        return n;
-    }
-
-    private static String diagJsonCount(String s) {
-        try {
-            if (s.trim().startsWith("[")) {
-                return "JSON 数组 " + new JSONArray(s).length() + " 项（内容略）";
-            }
-            return "JSON 对象 " + new JSONObject(s).length() + " 个键（内容略）";
-        } catch (Exception e) {
-            return "JSON 解析失败（" + s.length() + " 字符）";
-        }
-    }
-
-    /** 把包名样式的 token 换成短哈希，保留结构但不泄露具体应用清单。 */
-    private static String maskPackageTokens(String s) {
-        Matcher m = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+").matcher(s);
-        StringBuffer out = new StringBuffer();
-        while (m.find()) {
-            m.appendReplacement(out, Matcher.quoteReplacement(hashToken(m.group())));
-        }
-        m.appendTail(out);
-        return out.toString();
-    }
-
-    private static String hashToken(String s) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] d = md.digest(s.getBytes("UTF-8"));
-            StringBuilder hex = new StringBuilder("pkg#");
-            for (int i = 0; i < 4 && i < d.length; i++) {
-                hex.append(String.format(Locale.US, "%02x", d[i]));
-            }
-            return hex.toString();
-        } catch (Exception e) {
-            return "pkg#?";
-        }
-    }
-
-    /**
-     * 最近 5 分钟 logcat，并额外摘出 hook 专用 tag。
-     * Android 16/17 的 logcat CLI 有变化（-d 可能不被接受），这里按候选命令逐个探测，
-     * 都不可用时退回流式抓 6 秒；--help 原文一并写进文件，便于下次调整参数。
-     */
-    private String collectDiagLogcat() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("生成时间: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-                .format(new Date())).append('\n');
-        PrivShell.Result help = PrivShell.exec("logcat --help 2>&1 | head -60", 15);
-        sb.append("\n[logcat --help]\n").append(oneLineDiag(help, 4000)).append('\n');
-
-        String since = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
-                .format(new Date(System.currentTimeMillis() - 5 * 60 * 1000L));
-        String[] candidates = {
-                "logcat -d -v threadtime -T '" + since + "' 2>&1",
-                "logcat -d -v threadtime -t 4000 2>&1",
-                "logcat -d -b all -t 4000 2>&1"
-        };
-        String full = null;
-        String used = null;
-        for (String cmd : candidates) {
-            PrivShell.Result r = PrivShell.exec(cmd, 45);
-            if (r != null && !r.timeout && usableLogcat(r.out)) {
-                full = r.out;
-                used = cmd;
-                break;
-            }
-        }
-        if (full == null) {
-            // 最老也最通用的写法：流式抓 6 秒后由 timeout 结束
-            PrivShell.Result s = PrivShell.exec("timeout 6 logcat -v threadtime 2>&1", 20);
-            if (s != null && usableLogcat(s.out)) {
-                full = s.out;
-                used = "timeout 6 logcat -v threadtime（流式兜底）";
-            }
-        }
-        if (full == null) {
-            sb.append("\n[抓取失败]\n所有候选命令都不可用（见上方 --help 原文），"
-                    + "请在凚 里复现一次冻结/解冻后再导出。\n");
-            return sb.toString();
-        }
-        sb.append("\n[使用命令] ").append(used).append('\n');
-
-        // 专用 tag 摘要：锁屏/划卡 hook、暂停、配置读取，排查时先看这一块
-        StringBuilder hits = new StringBuilder();
-        int hitCount = 0;
-        for (String line : full.split("\r?\n")) {
-            if (line.contains("JinLockFreeze") || line.contains("JinSwipeFreeze")
-                    || line.contains("JinFreeze") || line.contains("JinHookConfig")
-                    || line.contains("JinPm") || line.contains("JinLite")
-                    || line.contains("DoL") || line.contains("dhizuku")
-                    || line.contains("com.jin.freeze")
-                    || line.contains("suspend") || line.contains("disable-user")) {
-                hits.append(line).append('\n');
-                hitCount++;
-            }
-        }
-        sb.append("\n[专用 tag 命中 ").append(hitCount).append(" 行]\n");
-        sb.append(hitCount == 0
-                ? "（没有命中：说明这段时间 hook 没打日志，或复现操作发生在 5 分钟之前）\n"
-                : tailLines(hits.toString(), 400));
-        sb.append("\n[完整日志尾部]\n").append(tailChars(full, 1500 * 1024)).append('\n');
-        return sb.toString();
-    }
-
-    private static boolean usableLogcat(String out) {
-        if (out == null || out.trim().isEmpty()) {
-            return false;
-        }
-        String head = (out.length() > 400 ? out.substring(0, 400) : out).toLowerCase(Locale.ROOT);
-        return !(head.contains("unexpected argument") || head.contains("unknown option")
-                || head.contains("usage: logcat") || head.contains("invalid option"));
-    }
-
-    private static String tailLines(String s, int maxLines) {
-        String[] lines = s.split("\n");
-        StringBuilder sb = new StringBuilder();
-        for (int i = Math.max(0, lines.length - maxLines); i < lines.length; i++) {
-            sb.append(lines[i]).append('\n');
-        }
-        return sb.toString();
-    }
-
-    private static String tailChars(String s, int max) {
-        return s.length() <= max ? s : s.substring(s.length() - max);
-    }
-
-    /**
-     * 冻结链路真值：名单应用 enabled/suspended 快照 + hook 配置文件 +
-     * LSPosed 心跳 + 模块作用域。用于区分「没触发」和「触发了但失败」。
-     */
-    private String buildDiagFreezeState() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("生成时间: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-                .format(new Date())).append('\n');
-        sb.append("凚版本: ").append(aboutVersionText()).append('\n');
-
-        sb.append("\n【1. 名单应用 enabled/suspended 快照】\n");
-        sb.append("说明: enabled=false 是停用（桌面图标消失）；suspended=true 是暂停；\n");
-        sb.append("      enabled设置=DISABLED_USER 就是 pm disable-user 的结果。\n");
-        Set<String> raw = prefs().getStringSet(KEY_PKGS, Collections.emptySet());
-        List<String> keys = new ArrayList<>(raw);
-        Collections.sort(keys);
-        sb.append("名单条目: ").append(keys.size()).append('\n');
-        PackageManager pm = getPackageManager();
-        int susp = 0, disabled = 0, normal = 0, missing = 0, otherUser = 0;
-        int shown = 0;
-        for (String key : keys) {
-            String pkg = packagePart(key);
-            int uid = userIdPart(key);
-            String label = labelFor(key);
-            boolean installed = true;
-            boolean enabled = true;
-            String setting = "?";
-            Boolean suspended = null;
-            try {
-                ApplicationInfo ai = Build.VERSION.SDK_INT >= 24
-                        ? pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)
-                        : pm.getApplicationInfo(pkg, 0);
-                enabled = ai.enabled;
-                try {
-                    setting = enabledSettingName(pm.getApplicationEnabledSetting(pkg));
-                } catch (Throwable ignore) {
-                }
-                if (uid == 0) {
-                    try {
-                        suspended = pm.isPackageSuspended(pkg);
-                    } catch (Throwable ignore) {
-                    }
-                }
-            } catch (PackageManager.NameNotFoundException e) {
-                installed = false;
-            }
-            if (!installed) {
-                missing++;
-            } else if (uid != 0) {
-                otherUser++;
-            } else if (Boolean.TRUE.equals(suspended)) {
-                susp++;
-            } else if (!enabled) {
-                disabled++;
-            } else {
-                normal++;
-            }
-            if (shown < 200) {
-                sb.append("  ").append(key).append(" | ").append(label)
-                        .append(" | 安装=").append(installed ? "是" : "否")
-                        .append(" | enabled=").append(installed ? String.valueOf(enabled) : "-")
-                        .append(" | 设置=").append(setting)
-                        .append(" | suspended=").append(suspended == null ? "-" : String.valueOf(suspended))
-                        .append('\n');
-                shown++;
-            }
-        }
-        if (keys.size() > shown) {
-            sb.append("  …（还有 ").append(keys.size() - shown).append(" 条未展开）\n");
-        }
-        sb.append("汇总: 暂停 ").append(susp).append("，停用 ").append(disabled)
-                .append("，正常 ").append(normal).append("，未安装 ").append(missing)
-                .append("，分身 ").append(otherUser).append('\n');
-
-        sb.append("\n【2. hook 配置文件（system_server 实际读取的真值）】\n");
-        String cfgPath = "/data/system/jin_freeze_list.json";
-        sb.append("状态: ").append(oneLineDiag(PrivShell.exec(
-                "stat -c '大小=%s 字节  修改=%y' " + cfgPath + " 2>&1", 10), 300)).append('\n');
-        PrivShell.Result cfg = PrivShell.exec("cat " + cfgPath + " 2>&1", 20);
-        String rawCfg = cfg == null || cfg.out == null ? "" : cfg.out.trim();
-        if (rawCfg.isEmpty()) {
-            sb.append("内容: （空）\n");
-        } else if (rawCfg.toLowerCase(Locale.ROOT).contains("no such file")) {
-            sb.append("内容: 文件不存在 —— 划卡/锁屏冻结一定不会生效（凚 没能把配置写进 /data/system）。\n");
-        } else {
-            try {
-                JSONObject o = new JSONObject(rawCfg);
-                JSONArray pk = o.optJSONArray("packages");
-                JSONObject tags = o.optJSONObject("tags");
-                JSONArray sel = o.optJSONArray("selected");
-                JSONArray lockTags = o.optJSONArray("lock_tags");
-                sb.append("enabled(划卡冻结)=").append(o.optBoolean("enabled")).append('\n');
-                sb.append("lock_enabled(锁屏冻结)=").append(o.optBoolean("lock_enabled")).append('\n');
-                sb.append("lock_delay(锁屏延时秒)=").append(o.optInt("lock_delay")).append('\n');
-                sb.append("packages=").append(pk == null ? 0 : pk.length()).append(" 个\n");
-                sb.append("tags=").append(tags == null ? 0 : tags.length()).append(" 个应用有标签\n");
-                sb.append("selected(划卡标签)=")
-                        .append(sel == null ? "未设置（全选）" : sel.length() + " 个").append('\n');
-                sb.append("lock_tags(锁屏标签)=")
-                        .append(lockTags == null ? "未设置（全选）" : lockTags.length() + " 个").append('\n');
-                sb.append("no_launch_bg(消除启动白底)=").append(o.optBoolean("no_launch_bg"))
-                        .append("，silent_open(静默打开置灰图标)=").append(o.optBoolean("silent_open"))
-                        .append("，suspend(保留桌面图标)=").append(o.optBoolean("suspend")).append('\n');
-                JSONArray hidden = o.optJSONArray("hidden");
-                sb.append("hidden(隐藏意图)=")
-                        .append(hidden == null ? 0 : hidden.length()).append(" 个\n");
-            } catch (Exception e) {
-                sb.append("解析失败（").append(e.getClass().getSimpleName())
-                        .append("），原文前 2000 字:\n").append(cutDiagText(rawCfg, 2000)).append('\n');
-            }
-        }
-        sb.append("App 侧偏好: lock_freeze_enabled=")
-                .append(String.valueOf(prefs().getAll().get("lock_freeze_enabled")))
-                .append("，lock_freeze_delay_seconds=")
-                .append(String.valueOf(prefs().getAll().get("lock_freeze_delay_seconds")))
-                .append("，swipe_freeze_enabled=")
-                .append(String.valueOf(prefs().getAll().get("swipe_freeze_enabled"))).append('\n');
-        sb.append("LSPosed 新功能偏好: no_launch_bg=").append(SwipeFreeze.noLaunchBg(this))
-                .append("，silent_open_enabled(静默打开)=").append(SwipeFreeze.silentOpenEnabled(this))
-                .append("，keep_launcher_icon=").append(SwipeFreeze.keepLauncherIcon(this)).append('\n');
-        sb.append("专属 Shizuku 服务: 已连接=").append(ShizukuLite.ready())
-                .append("，sz_swipe_enabled=").append(ShizukuLite.enabled(this))
-                .append("，sz_lock_enabled=").append(ShizukuLite.lockEnabled(this))
-                .append("，sz_lock_delay=").append(ShizukuLite.lockDelaySeconds(this)).append("s\n");
-        sb.append("隐藏应用: hide_mode=").append(HideSupport.modeOn(this))
-                .append("，可用=").append(HideSupport.available(this))
-                .append("，账本条目=").append(HideSupport.hiddenIntentKeys(this).size())
-                .append("（逐条真值见 hide_state.txt）\n");
-        sb.append("判定: 两者不一致时以文件为准——system_server 只认文件；开关没写进文件就不会生效。\n");
-
-        sb.append("\n【3. LSPosed 心跳（证明 hook 进了 system_server）】\n");
-        String hb = "/data/system/jin_freeze_hb";
-        sb.append("状态: ").append(oneLineDiag(PrivShell.exec(
-                "stat -c '大小=%s 字节  修改=%y' " + hb + " 2>&1", 10), 300)).append('\n');
-        sb.append("内容: ").append(oneLineDiag(
-                PrivShell.exec("cat " + hb + " 2>&1 | head -c 500", 10), 500)).append('\n');
-        sb.append("说明: 心跳只证明模块本体进了 system_server；\n"
-                + "      锁屏冻结是否注册成功要看 logcat 里的 JinLockFreeze（已注册 / 等待 AMS 就绪超时）。\n");
-
-        sb.append("\n【4. LSPosed 作用域（锁屏/划卡冻结的前置条件）】\n");
-        sb.append("说明: 作用域必须勾「系统框架（android）」，否则锁屏/划卡冻结不会触发。\n");
-        sb.append("目录:\n").append(indentDiag(PrivShell.exec(
-                "ls -ld /data/adb/lspd /data/adb/lspd/config /data/adb/modules/zygisk_lsposed 2>&1", 10)))
-                .append('\n');
-        sb.append("真实作用域（读取 LSPosed 数据库 scope 表）:\n  ")
-                .append(buildLsposedScopeDiag().trim().replace("\n", "\n  ")).append('\n');
-        return sb.toString();
-    }
-
-    /**
-     * 直接读 LSPosed 的 modules_config.db，查 modules_state 与 scope 表，
-     * 拿模块真实的启用状态和勾选作用域；不再扫配置库里的字符串（旧做法会漏判 android）。
-     */
-    private String buildLsposedScopeDiag() {
-        String src = "/data/adb/lspd/config/modules_config.db";
-        String dest = new File(getCacheDir(), "lspd_scope.db").getAbsolutePath();
-        StringBuilder sb = new StringBuilder();
-        try {
-            // 经 root 通道把主库 base64 取回，避免直接 cp 到应用目录时的 SELinux/属主问题
-            PrivShell.Result r = PrivShell.exec("base64 " + src + " 2>/dev/null", 30);
-            String b64 = r == null || r.out == null ? "" : r.out.replaceAll("\\s+", "");
-            if (b64.isEmpty()) {
-                return "无法读取 modules_config.db（root 通道不可用或文件不存在），请在 LSPosed 里手动确认作用域。";
-            }
-            try (FileOutputStream out = new FileOutputStream(dest)) {
-                out.write(Base64.decode(b64, Base64.DEFAULT));
-            }
-            boolean registered = false;
-            boolean enabled = false;
-            List<String> apps = new ArrayList<>();
-            android.database.sqlite.SQLiteDatabase db =
-                    android.database.sqlite.SQLiteDatabase.openDatabase(
-                            dest, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE);
-            try {
-                try (android.database.Cursor c = db.rawQuery(
-                        "select enabled from modules_state where module_pkg_name=?",
-                        new String[]{"com.jin.freeze"})) {
-                    if (c.moveToFirst()) {
-                        registered = true;
-                        enabled = c.getInt(0) == 1;
-                    }
-                }
-                try (android.database.Cursor c = db.rawQuery(
-                        "select app_pkg_name from scope where module_pkg_name=? order by app_pkg_name",
-                        new String[]{"com.jin.freeze"})) {
-                    while (c.moveToNext()) {
-                        apps.add(c.getString(0));
-                    }
-                }
-            } finally {
-                db.close();
-            }
-            boolean hasAndroid = apps.contains("android");
-            boolean hasSystem = apps.contains("system");
-            sb.append("模块启用: ").append(registered ? (enabled ? "是" : "否") : "未登记").append('\n');
-            sb.append("已勾选作用域 ").append(apps.size()).append(" 项");
-            if (!apps.isEmpty()) {
-                sb.append(": ").append(android.text.TextUtils.join(", ", apps));
-            }
-            sb.append('\n');
-            if (!registered) {
-                sb.append("判定: LSPosed 数据库里没有本模块记录——模块没被 LSPosed 识别。\n");
-            } else if (!enabled) {
-                sb.append("判定: 模块未启用，hook 不会加载，锁屏/划卡冻结与即停都不会触发。\n");
-            } else if (hasAndroid || hasSystem) {
-                sb.append("判定: 已勾选系统框架（")
-                        .append(hasAndroid ? "android" : "")
-                        .append(hasAndroid && hasSystem ? "、" : "")
-                        .append(hasSystem ? "system" : "")
-                        .append("），hook 具备进 system_server 的前提。\n");
-            } else {
-                sb.append("判定: 作用域里没有系统框架（android/system），锁屏/划卡冻结不会触发。\n");
-            }
-        } catch (Throwable t) {
-            sb.append("读取失败: ").append(t.getClass().getSimpleName()).append('\n');
-            sb.append("判定: 无法解析，请在 LSPosed 里手动确认作用域。\n");
-        } finally {
-            //noinspection ResultOfMethodCallIgnored
-            new File(dest).delete();
-            //noinspection ResultOfMethodCallIgnored
-            new File(dest + "-wal").delete();
-            //noinspection ResultOfMethodCallIgnored
-            new File(dest + "-shm").delete();
-        }
-        return sb.toString();
-    }
-
-    /** 最近 20 条冻结/解冻/暂停操作流水，新 → 旧。 */
-    private String buildDiagActions() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("最近操作流水（最多 50 条，新 → 旧）\n");
-        sb.append("通道: 单次pm=pm disable-user/enable；单次暂停/降级暂停/批量暂停=pm suspend；\n");
-        sb.append("      批量脚本=批量冻结/解冻脚本；隐藏:root / 隐藏:shizuku / 隐藏:dhizuku=隐藏通道。\n\n");
-        JSONArray arr = null;
-        try {
-            arr = new JSONArray(prefs().getString(KEY_DIAG_HIST, "[]"));
-        } catch (Exception ignored) {
-        }
-        boolean hasAppOps = arr != null && arr.length() > 0;
-        if (!hasAppOps) {
-            sb.append("（还没有手动操作记录）\n");
-        }
-        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
-        for (int i = 0; hasAppOps && i < arr.length(); i++) {
-            JSONObject o = arr.optJSONObject(i);
-            if (o == null) {
-                continue;
-            }
-            sb.append('#').append(i + 1).append("  ")
-                    .append(fmt.format(new Date(o.optLong("t", 0))))
-                    .append("  通道: ").append(o.optString("ch", "?"))
-                    .append("  退出码: ").append(o.optInt("code", -1));
-            if (o.optBoolean("to", false)) {
-                sb.append("（超时）");
-            }
-            sb.append('\n').append("命令:\n").append(o.optString("cmd", "")).append('\n');
-            String out = o.optString("out", "");
-            if (!out.isEmpty()) {
-                sb.append("返回:\n").append(out).append('\n');
-            }
-            sb.append('\n');
-        }
-        sb.append("\n【自动冻结流水（hook 侧 /data/system/jin_freeze_ops.log 最近 40 行）】\n");
-        sb.append("说明: 锁屏冻结/划卡冻结由 system_server 内的 hook 执行，每次批量只记 1 行；\n");
-        sb.append("      格式「时间 | 原因 | 共 N，成功 M，失败: 包名…」，失败明细即被系统拒绝的应用。\n");
-        PrivShell.Result ops = PrivShell.exec(
-                "tail -40 /data/system/jin_freeze_ops.log 2>&1", 10);
-        String opsOut = ops == null || ops.out == null ? "" : ops.out.trim();
-        if (opsOut.isEmpty()) {
-            sb.append("（没有记录：到目前还没发生过锁屏/划卡自动冻结）\n");
-        } else if (opsOut.toLowerCase(Locale.ROOT).contains("no such file")) {
-            sb.append("（文件不存在：到目前还没发生过锁屏/划卡自动冻结，或 hook 未写入）\n");
-        } else {
-            sb.append(opsOut).append('\n');
-        }
-        return sb.toString();
-    }
-
-    private static String oneLineDiag(PrivShell.Result r, int max) {
-        if (r == null || r.out == null) {
-            return "（无输出）";
-        }
-        String s = r.out.trim().replace('\n', ' ');
-        return s.isEmpty() ? "（空）" : cutDiagText(s, max);
-    }
-
-    private static String indentDiag(PrivShell.Result r) {
-        if (r == null || r.out == null) {
-            return "  （无输出）";
-        }
-        String s = r.out.trim();
-        if (s.isEmpty()) {
-            return "  （空）";
-        }
-        return "  " + cutDiagText(s, 3000).replace("\n", "\n  ");
-    }
-
-    private static String enabledSettingName(int v) {
-        switch (v) {
-            case PackageManager.COMPONENT_ENABLED_STATE_DEFAULT:
-                return "DEFAULT";
-            case PackageManager.COMPONENT_ENABLED_STATE_ENABLED:
-                return "ENABLED";
-            case PackageManager.COMPONENT_ENABLED_STATE_DISABLED:
-                return "DISABLED";
-            case PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER:
-                return "DISABLED_USER";
-            case PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED:
-                return "DISABLED_UNTIL_USED";
-            default:
-                return String.valueOf(v);
-        }
-    }
-
-    /** 最近一次冻结/解冻的命令与返回（单次操作与批量脚本都会记录）。 */
-    private String buildDiagLastPm() {
-        String cmd = prefs().getString(KEY_DIAG_CMD, null);
-        if (cmd == null || cmd.trim().isEmpty()) {
-            return "还没有记录到冻结/解冻操作。\n"
-                    + "在凚里冻结或解冻一个应用后，再来长按 logo 导出，就会包含命令与返回原文。\n";
-        }
-        long at = prefs().getLong(KEY_DIAG_AT, 0);
-        return "时间: " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-                .format(new Date(at)) + "\n\n命令:\n" + cmd + "\n\n返回:\n"
-                + prefs().getString(KEY_DIAG_OUT, "");
-    }
-
-    /** 包内说明：内容清单 + 隐私边界，发给开发者时可直接看。 */
-    private static String buildDiagReadme() {
-        return "凚 诊断包\n"
-                + "==========\n\n"
-                + "内容：\n"
-                + "1. device_info.txt   设备与 ROM（Build、屏幕、root/Shizuku/Dhizuku 通道、LSPosed、\n"
-                + "                     专属 Shizuku 服务、桌面版本、getprop 节选）\n"
-                + "2. prefs.txt         凚 版本与设置键值（名单只记数量，其它包名做短哈希）\n"
-                + "3. logcat_5min.txt   最近 5 分钟 logcat；含 logcat --help 原文、\n"
-                + "                     JinLockFreeze/JinSwipeFreeze/JinLite/JinPm/DoL 等专用 tag 摘要、完整尾部\n"
-                + "4. last_pm.txt       最近一次冻结/解冻/隐藏的命令、返回与时间\n"
-                + "5. freeze_state.txt  名单应用 enabled/suspended 快照、hook 配置文件真值与修改时间\n"
-                + "                     （含 no_launch_bg/dol/silent_open/suspend/hidden）、\n"
-                + "                     LSPosed 心跳、模块作用域是否含 android（系统框架）\n"
-                + "6. hide_state.txt    隐藏通道（root/Shizuku-root/Dhizuku）、保护名单、\n"
-                + "                     hide_keys 账本逐条：系统隐藏位、用户意图、enabled/suspended\n"
-                + "7. freeze_actions.txt 最近 50 条手动冻结/解冻/暂停/隐藏流水（时间、通道、退出码、返回），\n"
-                + "                     附 hook 侧自动冻结流水（锁屏/划卡，每次批量 1 行汇总 + 失败明细）\n"
-                + "8. theme_icon.txt    主题图标专项：默认桌面、主题/图标包版本、主题相关 Settings 键；\n"
-                + "                     名单内最多 6 个应用的 192×192 图标 PNG\n"
-                + "                     （icon_<包名>_theme.png / icon_<包名>_system.png）\n\n"
-                + "排查顺序建议：\n"
-                + "· 「没自动冻结」→ 先看 5 的配置文件/心跳/作用域，再看 3 的 JinLockFreeze/JinLite 命中行；\n"
-                + "· 「冻结了但不是暂停」→ 看 5 的 enabled设置/suspended，区分停用与暂停；\n"
-                + "· 「置灰图标点不开 / 回后台又被暂停」→ 看 5 的 dol/silent_open 与 3 的 DoL 日志；\n"
-                + "· 「隐藏没生效 / 自己冒出来」→ 看 6 的通道可用性与账本真值（系统位 vs 用户意图）；\n"
-                + "· 「操作失败」→ 看 7 的通道与退出码，定位是哪个入口失败。\n\n"
-                + "不收集：账号、IMEI、手机号、通讯录权限；\n"
-                + "只导出名单内应用的状态与最多 6 个图标样例，不含名单外的应用清单。\n"
-                + "适配只需要系统行为和报错，与个人隐私无关。\n";
-    }
-
-    private static void writeDiagFile(File f, String text) throws IOException {
-        FileOutputStream out = new FileOutputStream(f);
-        out.write((text == null ? "" : text).getBytes("UTF-8"));
-        out.close();
-    }
-
-    private static void zipDiagDir(File dir, File zip) throws IOException {
-        ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zip));
-        File[] files = dir.listFiles();
-        if (files != null) {
-            Arrays.sort(files, (a, b) -> a.getName().compareTo(b.getName()));
-            byte[] buf = new byte[8192];
-            for (File f : files) {
-                if (!f.isFile()) {
-                    continue;
-                }
-                zos.putNextEntry(new ZipEntry(f.getName()));
-                FileInputStream in = new FileInputStream(f);
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    zos.write(buf, 0, n);
-                }
-                in.close();
-                zos.closeEntry();
-            }
-        }
-        zos.close();
-    }
-
-    private static void deleteRecursively(File f) {
-        if (f == null || !f.exists()) {
-            return;
-        }
-        if (f.isDirectory()) {
-            File[] children = f.listFiles();
-            if (children != null) {
-                for (File c : children) {
-                    deleteRecursively(c);
-                }
-            }
-        }
-        //noinspection ResultOfMethodCallIgnored
-        f.delete();
     }
 
     /** 赞赏开发者：收款码按屏幕宽度 50% 展示，圆角卡片承载；取消 / 保存都直接返回上一页。 */
@@ -26809,8 +25481,6 @@ public class FreezeListActivity extends BaseActivity {
                         PrivShell.Result u = SuspendSupport.unsuspend(key);
                         outputs.put(key, u == null || u.out == null ? "" : u.out);
                     }
-                    recordDiagOp("dhizuku:setPackagesSuspended",
-                            "setPackagesSuspended(*, false) × " + zeroKeys.size(), null);
                 } else {
                     outputs.putAll(execPmBatch(zeroKeys, freeze));
                     if (freeze) {
@@ -27094,12 +25764,8 @@ public class FreezeListActivity extends BaseActivity {
                 PrivShell.Result r = SuspendSupport.suspend(this, packagePart(pkg), labelOf(pkg));
                 result.put(pkg, r == null || r.out == null ? "" : r.out);
                 if (r == null || r.code != 0) {
-                    // 失败逐包落一条诊断，成功不记，避免流水被刷掉
-                    recordDiagOp("dhizuku:pkg", "setPackagesSuspended " + pkg, r);
                 }
             }
-            recordDiagOp("dhizuku:setPackagesSuspended",
-                    "setPackagesSuspended(*, true) × " + pkgs.size(), null);
             return result;
         }
         // root：一条命令、一个进程处理整份名单（每个包仍带自己的弹窗文案）。
@@ -27131,15 +25797,12 @@ public class FreezeListActivity extends BaseActivity {
             for (String pkg : pkgs) {
                 result.put(pkg, Boolean.TRUE.equals(batch.get(pkg)) ? "" : "suspend failed");
             }
-            recordDiagOp("批量暂停", "setPackagesSuspended × " + pkgs.size(), null);
             return result;
         }
         for (String pkg : pkgs) {
             PrivShell.Result r = SuspendSupport.suspend(this, packagePart(pkg), labelOf(pkg));
             result.put(pkg, r == null || r.out == null ? "" : r.out);
         }
-        // 批量暂停只记一条汇总，避免 50 条流水被一次批量操作冲掉
-        recordDiagOp("批量暂停", "setPackagesSuspended × " + pkgs.size(), null);
         return result;
     }
 
@@ -27396,11 +26059,6 @@ public class FreezeListActivity extends BaseActivity {
         return null;
     }
 
-    /** 诊断通道名：实际走 Dhizuku 暂停通道时记 "dhizuku:setPackagesSuspended"。 */
-    private String suspendDiagChannel(String normal) {
-        return DhizukuGate.only(this) ? "dhizuku:setPackagesSuspended" : normal;
-    }
-
     /** 执行 pm，返回完整结果（含退出码与是否超时），成败不在这里判。 */
     private PrivShell.Result execPm(String pkg, boolean freeze) {
         return execPm(pkg, 0, freeze);
@@ -27410,8 +26068,6 @@ public class FreezeListActivity extends BaseActivity {
         // Dhizuku-only 解冻：走 DPM 恢复暂停（DO 只作用 user 0）；冻结走降级暂停链路，不进这里
         if (!freeze && userId == 0 && DhizukuGate.only(this)) {
             PrivShell.Result r = SuspendSupport.unsuspend(pkg);
-            recordDiagOp("dhizuku:setPackagesSuspended",
-                    "setPackagesSuspended(" + packagePart(pkg) + ", false)", r);
             return r;
         }
         // 主用户与分身各自独立：冻结主应用不会连带分身，双开仍可单独打开/冻结
@@ -27425,92 +26081,14 @@ public class FreezeListActivity extends BaseActivity {
             cmd = "pm enable --user 0 " + packagePart(pkg);
             r = PrivShell.exec(cmd, 30);
         }
-        recordDiagOp("单次pm", cmd, r);
         return r;
     }
 
-    /** 批量冻结/解冻脚本：同样留下最近一次命令与返回，供诊断包排查原文。 */
+    /** 执行批量冻结/解冻脚本，并返回完整执行结果。 */
     private PrivShell.Result execPmScript(String script, int timeoutSeconds) {
         PrivShell.Result r = PrivShell.exec(script, timeoutSeconds);
-        recordDiagOp("批量脚本", script, r);
         return r;
     }
-
-    /**
-     * 记一条「冻结/解冻/暂停」操作流水：保留最近 50 条（总量不超过 48KB），
-     * 同时覆盖「最近一次」三个字段。通道用来区分入口，退出码/超时用来区分「没触发」和「触发了但失败」。
-     */
-    private void recordDiagOp(String channel, String cmd, PrivShell.Result r) {
-        String out;
-        if (r == null) {
-            out = "（没有返回）";
-        } else {
-            out = "退出码 " + r.code + (r.timeout ? "，执行超时" : "") + "\n"
-                    + (r.out == null ? "" : r.out.trim());
-        }
-        recordDiagOpRaw(channel, cmd, r == null ? -1 : r.code, r != null && r.timeout, out);
-    }
-
-    /** 隐藏通道走的是进程内反射/命令，没有 PrivShell.Result：按同样格式落一条流水。 */
-    private void recordHideOp(HideSupport.Result r, String pkgOrKey, boolean hide) {
-        if (r == null) {
-            return;
-        }
-        String channel = r.channel.isEmpty() ? "隐藏" : "隐藏:" + r.channel;
-        String cmd = r.cmd.isEmpty()
-                ? (hide ? "hide " : "unhide ") + pkgOrKey
-                : r.cmd;
-        String out = "退出码 " + (r.ok ? 0 : 1) + "\n" + r.message;
-        recordDiagOpRaw(channel, cmd, r.ok ? 0 : 1, false, out);
-    }
-
-    private void recordDiagOpRaw(String channel, String cmd, int code,
-                                 boolean timeout, String out) {
-        String c = cutDiagText(cmd, 600);
-        out = cutDiagText(out, 800);
-        try {
-            JSONArray old = new JSONArray(prefs().getString(KEY_DIAG_HIST, "[]"));
-            JSONArray next = new JSONArray();
-            JSONObject entry = new JSONObject();
-            entry.put("t", System.currentTimeMillis());
-            entry.put("ch", channel);
-            entry.put("code", code);
-            entry.put("to", timeout);
-            entry.put("cmd", c);
-            entry.put("out", out);
-            next.put(entry);
-            for (int i = 0; i < old.length() && next.length() < 50; i++) {
-                JSONObject item = old.optJSONObject(i);
-                if (item != null) {
-                    next.put(item);
-                }
-            }
-            // 总量上限：条数够但单条过大时，从最旧的开始丢
-            String json = next.toString();
-            while (json.length() > 48 * 1024 && next.length() > 1) {
-                next.remove(next.length() - 1);
-                json = next.toString();
-            }
-            prefs().edit()
-                    .putString(KEY_DIAG_HIST, json)
-                    .putString(KEY_DIAG_CMD, c)
-                    .putString(KEY_DIAG_OUT, out)
-                    .putLong(KEY_DIAG_AT, System.currentTimeMillis())
-                    .apply();
-        } catch (Exception e) {
-            // JSON 损坏时清掉流水重新开始，不影响主流程
-            prefs().edit().putString(KEY_DIAG_HIST, "[]").apply();
-        }
-    }
-
-    private static String cutDiagText(String s, int max) {
-        if (s == null) {
-            return "";
-        }
-        return s.length() > max ? s.substring(0, max) + "\n…（已截断）" : s;
-    }
-
-    /** 冻结和解冻都明确指定目标用户，避免主用户与分身互相影响。 */
     private static String pmCommand(String pkg, int userId, boolean freeze) {
         // 入参可能是「包名@用户」的实例键，真正交给 pm 的必须去掉用户后缀
         String name = packagePart(pkg);

@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Dhizuku 客户端接口：API 权限与包可见性（原 Dhizuku-API AAR manifest 的并入内容） -->
     <uses-permission android:name="com.rosan.dhizuku.permission.API" />
     <queries>
@@ -40,14 +44,18 @@
         <!-- 模块声明只用 META-INF/xposed（module.prop + java_init.list + scope.list，静态作用域），
              不写旧 API 的 xposedmodule meta-data，与 hyper2B 的接入方式一致 -->
 
-        <!-- 桌面图标入口：按「全屏打开模式」分流，本身不显示界面 -->
+        <!--
+            桌面图标现在进入无 UI 的 PanelEntryActivity。
+            半屏模式直接启动 Overlay Service，不再显示品牌启动衔接页；全屏模式才转交旧 LaunchActivity。
+            静态快捷方式元数据随新的 Launcher Activity 一并迁移。
+        -->
         <activity
-            android:name=".ui.LaunchActivity"
+            android:name=".ui.PanelEntryActivity"
+            android:launchMode="singleTask"
             android:exported="true"
-            android:noHistory="true"
             android:excludeFromRecents="true"
             android:taskAffinity="com.jin.freeze.entry"
-            android:theme="@style/Theme.Jin.Entry">
+            android:theme="@style/Theme.Jin.OverlayEntry">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -57,13 +65,21 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- 品牌承载层仅供全屏模式和旧半屏回退使用；正常半屏 Overlay 路径不再经过此 Activity。 -->
+        <activity
+            android:name=".ui.LaunchActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="com.jin.freeze.entry"
+            android:theme="@style/Theme.Jin.Entry" />
+
         <!-- LSPosed 模块列表里的「打开」入口 -->
         <activity
             android:name=".ui.ModuleEntryActivity"
             android:exported="true"
             android:excludeFromRecents="true"
             android:noHistory="true"
-            android:theme="@style/Theme.Jin.Entry">
+            android:theme="@style/Theme.Jin.Trampoline">
             <intent-filter>
                 <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
             </intent-filter>
@@ -145,6 +161,23 @@
         </activity>
 
         <!-- 快捷设置磁贴：开关类直接切换，冻结/解冻直接执行 -->
+        <!-- Half-screen is now owned by a real TYPE_APPLICATION_OVERLAY Window from a foreground Service. -->
+        <service
+            android:name=".ui.PanelOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-requested floating half-screen freeze panel" />
+        </service>
+
+        <!-- Activity-only bridge for system pickers / external app launches; it does not own panel UI. -->
+        <activity
+            android:name=".ui.PanelBridgeActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/Theme.Jin.Trampoline" />
+
         <service
             android:name=".tile.WhitelistTileService"
             android:exported="true"

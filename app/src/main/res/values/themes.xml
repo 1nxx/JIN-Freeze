@@ -24,20 +24,21 @@
         <item name="android:windowMinWidthMinor">@android:dimen/dialog_min_width_minor</item>
     </style>
 
-    <!-- 入口壳：启动预览/过渡帧统一深黑，避免拉起时露出白底 -->
-    <style name="Theme.Jin.Entry" parent="@android:style/Theme.Translucent.NoTitleBar">
-        <item name="android:windowIsTranslucent">true</item>
-        <item name="android:windowBackground">@color/launch_scrim</item>
+    <!--
+        入口壳必须是不透明窗口：半屏目标 Activity 是 translucent，Android WindowManager
+        会跳过它自己的 Starting Window。入口壳在目标首帧完成前留在后方，作为真实的品牌底板。
+        不要在这里设置 windowIsTranslucent=true 或 windowDisablePreview=true。
+    -->
+    <style name="Theme.Jin.Entry" parent="Theme.Jin">
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:windowBackground">@color/splash_bg</item>
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowNoTitle">true</item>
-        <item name="android:windowDisablePreview">true</item>
-        <!-- Android 12+ 系统 Splash 的背景/图标：不显式声明时按 colorBackground 取白色，
-             会在应用打开动画里铺一张整屏白卡；与冰箱一致压成全透明 -->
-        <item name="android:windowSplashScreenBackground">@android:color/transparent</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
         <item name="android:windowContentOverlay">@null</item>
-        <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">@color/splash_bg</item>
+        <item name="android:navigationBarColor">@color/splash_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 
     <!-- 半屏面板：透明窗口，让桌面透出来 -->

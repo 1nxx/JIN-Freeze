@@ -46,4 +46,7 @@
     <color name="fab_done_stroke">#CCE2EAFB</color>
     <!-- 顶栏图标按压水波纹：淡色，深色模式走 values-night -->
     <color name="header_ripple">#0F1F2329</color>
+    <!-- 不透明启动承载层：用于覆盖透明 Activity 尚未完成首帧时的系统空档。 -->
+    <color name="splash_bg">#102448</color>
+    <color name="splash_icon_bg">#28558D</color>
 </resources>

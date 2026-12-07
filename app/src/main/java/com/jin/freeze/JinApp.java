@@ -39,8 +39,7 @@ public class JinApp extends Application {
         AuthMode.init(this);
         PrivShell.init(this);
         ShortcutSync.publish(this);
-        // 「去 debug 痕迹」也包括设备侧：旧调试版曾往偏好写 zz_dbg_*，当前代码已不再写，
-        // 升级后一次性清掉这些键（仅清明确登记过的调试键，不动用户数据）
+        // 升级时清理旧版仅供故障排查使用的临时键，不影响用户设置和冻结名单。
         purgeLegacyDebugPrefs();
         // 旧版 root 通道的暂停记录 suspender 写成 "root"，系统暂停弹窗点确定会让系统界面崩溃：
         // 升级后一次性按 shell 身份重建（只跑一次，没有暂停记录或不是 root 时直接跳过）
@@ -56,7 +55,8 @@ public class JinApp extends Application {
 
     /** 历史调试版留在 freeze_list 偏好里的键；只清这些，避免误删用户数据。 */
     private static final String[] LEGACY_DEBUG_KEYS = {
-            "zz_dbg_hook", "zz_dbg_panel", "zz_dbg_post", "zz_dbg_post_txt", "zz_dbg_shown"
+            "zz_dbg_hook", "zz_dbg_panel", "zz_dbg_post", "zz_dbg_post_txt", "zz_dbg_shown",
+            "diag_last_cmd", "diag_last_out", "diag_last_at", "diag_hist"
     };
 
     private void purgeLegacyDebugPrefs() {

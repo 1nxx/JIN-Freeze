@@ -64,13 +64,9 @@ public class QuickLaunchActivity extends Activity {
             // 快捷方式打开的是半屏形态；勾了「隐藏后台」就走带 excludeFromRecents 的入口
             boolean hideRecents = getSharedPreferences("freeze_list", MODE_PRIVATE)
                     .getBoolean("hide_recents", false);
-            startActivity(new Intent(this,
-                    hideRecents ? FreezePanelHiddenActivity.class : FreezePanelActivity.class)
-                    // 从快捷方式进列表也走一次权限检查：Shizuku 未授权时自动申请，
-                    // 否则用户只从快捷方式进来会一直不在 Shizuku 的授权列表里
-                    .putExtra(FreezeListActivity.EXTRA_CHECK_PRIV, true)
-                    // 与桌面图标入口一致：半屏是透明窗口，先清掉旧任务里残留的全屏页面
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+            startActivity(new Intent(this, PanelEntryActivity.class)
+                    .putExtra(LaunchActivity.EXTRA_FORCE_PANEL, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
             finish();
             return;
         }

@@ -179,7 +179,7 @@ final class LockFreezeHook {
         if (delay <= 0) {
             // 「立即冻结」档：锁屏即冻结，不设闹钟
             cancelAlarm("立即档，无需闹钟");
-            freezeAll("lock-immediate");
+            freezeAll();
             return;
         }
         scheduleAlarm(delay);
@@ -209,16 +209,16 @@ final class LockFreezeHook {
         if (!locked) {
             return;
         }
-        freezeAll("lock-timeout");
+        freezeAll();
     }
 
-    private static void freezeAll(String reason) {
+    private static void freezeAll() {
         // 名单里是实例键：按每条自己的 userId 冻结，锁屏（当前用户 0）不会误冻主应用
         List<JinHookConfig.Instance> packages = JinHookConfig.freezablePackages();
         if (packages.isEmpty()) {
             return;
         }
-        JinFreeze.freezeAll(packages, reason);
+        JinFreeze.freezeAll(packages);
     }
 
     private static void scheduleAlarm(int seconds) {

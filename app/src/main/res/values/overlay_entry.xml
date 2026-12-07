@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- V7.5: launcher coordinator has no Window; it remains invisible while the FGS owns Overlay. -->
+    <style name="Theme.Jin.OverlayEntry" parent="@style/Theme.Jin">
+        <item name="android:windowNoDisplay">true</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+</resources>

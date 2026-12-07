@@ -95,7 +95,7 @@ final class SwipeFreezeHook {
                 Object result = proceed.run();
                 if (reason != null && !home && info != null) {
                     if (JinHookConfig.shouldFreeze(info.pkg, info.userId)) {
-                        JinFreeze.freeze(info.pkg, reason, info.userId);
+                        JinFreeze.freeze(info.pkg, info.userId);
                     }
                 }
                 return result;
@@ -110,7 +110,7 @@ final class SwipeFreezeHook {
             boolean success = !(result instanceof Boolean) || (Boolean) result;
             if (success && info != null) {
                 if (JinHookConfig.shouldFreeze(info.pkg, info.userId)) {
-                    JinFreeze.freeze(info.pkg, "swipe", info.userId);
+                    JinFreeze.freeze(info.pkg, info.userId);
                 }
             }
             return result;
@@ -129,7 +129,7 @@ final class SwipeFreezeHook {
                 }
             }
             if (!listed.isEmpty()) {
-                JinFreeze.freezeAll(listed, "clear-all");
+                JinFreeze.freezeAll(listed);
             }
             return result;
         });

@@ -15,8 +15,8 @@ import java.util.Map;
 /**
  * 解冻统计：系统解冻一次、我们随后又把它冻回去，记一次「拉扯」。
  *
- * 数据源与 FreezeProbe 共用：FreezeProbe 挂在 GreezeManagerService 的 thaw 方法上，
- * 解冻回调里调 {@link #onProbeThaw}；我们真正回冻成功时调 {@link #onOurFreeze}。
+ * 数据源与 ThawStatsHook 共用：ThawStatsHook 挂在 GreezeManagerService 的 thaw 方法上，
+ * 解冻回调里调 {@link #onSystemThaw}；我们真正回冻成功时调 {@link #onOurFreeze}。
  * 只有两者在 {@link #PAIR_WINDOW_MS} 内配对上才计数，偶发解冻不会误报，
  * 用户主动打开（{@link #onOurThaw}）会把待配对的解冻清掉。
  *
@@ -81,10 +81,10 @@ final class ThawStats {
     }
 
     /**
-     * FreezeProbe 的 Greeze 解冻 hook 回调，只处理方法名带 thaw 的调用。
+     * ThawStatsHook 的 Greeze 系统解冻回调，只处理方法名带 thaw 的调用。
      * 在真实解冻前后都能调：失败的解冻后面不会出现我们的回冻，自然不会配对。
      */
-    static void onProbeThaw(String method, Object[] args) {
+    static void onSystemThaw(String method, Object[] args) {
         if (method == null || args == null || args.length == 0) {
             return;
         }

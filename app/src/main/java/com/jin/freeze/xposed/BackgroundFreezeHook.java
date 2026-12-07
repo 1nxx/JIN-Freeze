@@ -6,14 +6,8 @@ import android.content.ComponentName;
 import android.os.Handler;
 import android.os.HandlerThread;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -26,14 +20,12 @@ import java.util.Set;
  * - 到点时再确认「还在后台 + 仍在名单 + 标签命中」才真正暂停。
  *
  * 冻结一律 suspend（暂停）+ force-stop；再次点开由 DoL 的活体解冻放行。
- * 全程跑在独立线程；诊断写 /data/system/jin_bg.log（system:system 644）。
+ * 全程跑在独立线程；不写额外运行日志。
  */
 final class BackgroundFreezeHook {
 
     private static final String TAG = "JinBgFreeze";
-    private static final String LOG_PATH = "/data/system/jin_bg.log";
     private static final int MAX_PENDING = 64;
-    private static final int LOG_MAX_BYTES = 32 * 1024;
     /** 等 ActivityManager 就绪的上限：240 × 500ms = 2 分钟。 */
     private static final int MAX_ATTEMPTS = 240;
 
@@ -42,7 +34,6 @@ final class BackgroundFreezeHook {
     private static TaskStackListener listener;
     /** ActivityTaskManagerService 实例：读 RootWindowContainer / 按 taskId 反查包名。 */
     private static Object atms;
-    private static String topSource = "";
 
     private static final Map<Integer, String[]> TASK_PKGS = new HashMap<>();
     /** 当前处于前台的实例键（只保留栈顶那一个）。 */
@@ -59,7 +50,7 @@ final class BackgroundFreezeHook {
         try {
             evaluateTop();
         } catch (Throwable t) {
-            log("栈评估异常：" + t);
+            android.util.Log.e(TAG, "后台栈顶评估失败", t);
         }
     };
 
@@ -84,7 +75,7 @@ final class BackgroundFreezeHook {
             // onSystemServerStarting 阶段 IActivityManager 还没 publish，注册要等它就绪
             registerWhenReady(kit, 0);
         } catch (Throwable t) {
-            log("install 失败：" + t);
+            kit.log("后台冻结监听初始化失败：" + t.getClass().getSimpleName());
         }
     }
 
@@ -98,11 +89,10 @@ final class BackgroundFreezeHook {
                 if (tryRegister()) {
                     return;
                 }
-            } catch (Throwable t) {
-                log("注册异常：" + t);
+            } catch (Throwable ignored) {
             }
             if (attempt >= MAX_ATTEMPTS) {
-                log("注册超时：等不到 ActivityManager");
+                kit.log("后台冻结监听未能注册：ActivityManager 不可用");
                 return;
             }
             registerWhenReady(kit, attempt + 1);
@@ -124,7 +114,6 @@ final class BackgroundFreezeHook {
         Class<?> listenerCls = Class.forName("android.app.ITaskStackListener");
         am.getClass().getMethod("registerTaskStackListener", listenerCls)
                 .invoke(am, listener);
-        log("install OK：TaskStackListener 已注册 atms=" + (atms != null));
         // 装好后先记一次当前前台，避免把「安装前的状态」误当成切换
         post(() -> {
             String key = currentTopKey();
@@ -132,7 +121,6 @@ final class BackgroundFreezeHook {
                 lastForeground = key;
                 FOREGROUND.clear();
                 FOREGROUND.add(key);
-                log("初始前台 " + key + " via=" + topSource);
             }
         });
         return true;
@@ -240,7 +228,6 @@ final class BackgroundFreezeHook {
             cancelPending(key);
             return;
         }
-        log("前台 " + (prev == null ? "?" : prev) + " -> " + key + " via=" + topSource);
         cancelPending(key);
         if (prev != null) {
             markBackground(prev, pkgOf(prev), userOf(prev));
@@ -302,7 +289,6 @@ final class BackgroundFreezeHook {
         FOREGROUND.remove(key);
         boolean tomb = JinHookConfig.tombEnabled() && JinHookConfig.tombTarget(pkg, user);
         if (!tomb && !JinHookConfig.bgFreezeTarget(pkg, user)) {
-            log("划掉跳过（不在范围） " + key);
             return;
         }
         long now = android.os.SystemClock.elapsedRealtime();
@@ -313,11 +299,9 @@ final class BackgroundFreezeHook {
         }
         LAST_FROZEN.put(key, now);
         if (tomb) {
-            log("划掉即停冻结 " + key);
-            JinFreeze.freeze(pkg, "swipe-tomb", user);
+            JinFreeze.freeze(pkg, user);
         } else {
-            log("划掉立即暂停 " + key);
-            JinFreeze.freezeSuspended(pkg, "bg-swipe", user);
+            JinFreeze.freezeSuspended(pkg, user);
         }
     }
 
@@ -339,7 +323,6 @@ final class BackgroundFreezeHook {
         Runnable pending = PENDING.remove(key);
         if (pending != null && worker != null) {
             worker.removeCallbacks(pending);
-            log("取消待冻结 " + key);
         }
     }
 
@@ -356,7 +339,6 @@ final class BackgroundFreezeHook {
         final boolean tomb = JinHookConfig.tombEnabled()
                 && JinHookConfig.tombTarget(pkg, userId);
         if (!tomb && !JinHookConfig.bgFreezeTarget(pkg, userId)) {
-            log("跳过（不在范围） " + key);
             return;
         }
         // 即停Lite 到后台立即处理；后台定时冻结按用户设定的延时
@@ -365,7 +347,6 @@ final class BackgroundFreezeHook {
             PENDING.remove(key);
             try {
                 if (FOREGROUND.contains(key)) {
-                    log("到点跳过（已回前台） " + key);
                     return;
                 }
                 boolean nowTomb = JinHookConfig.tombEnabled()
@@ -373,11 +354,9 @@ final class BackgroundFreezeHook {
                 if (nowTomb) {
                     // 已经强冻结的应用不归即停Lite 管（雪花状态保持原样）
                     if (JinFreeze.stronglyFrozen(pkg, userId)) {
-                        log("到点跳过（已强冻结） " + key);
                         return;
                     }
                 } else if (!JinHookConfig.bgFreezeTarget(pkg, userId)) {
-                    log("到点跳过（不在范围） " + key);
                     return;
                 }
                 // 同一个切换会同时收到栈变化 / 焦点 / 移后台三种事件，2 秒内只冻一次
@@ -387,17 +366,14 @@ final class BackgroundFreezeHook {
                     return;
                 }
                 LAST_FROZEN.put(key, now);
-                log((nowTomb ? "到点即停冻结 " : "到点暂停 ") + key + " 延时");
                 // 即停Lite 时 freezeOne 内部会走进程级冻结，其余情况跟随当前模式
-                JinFreeze.freeze(pkg, nowTomb ? "bg-tomb" : "bg", userId);
+                JinFreeze.freeze(pkg, userId);
             } catch (Throwable t) {
-                log("执行失败 " + key + "：" + t);
             }
         };
         PENDING.put(key, task);
         // 额外等 600ms 让窗口切换动画走完，避免把「正在退场」的界面误判成还可见
         long wait = delay * 1000L + 600L;
-        log("排队 " + key + " 延时 " + delay + "s");
         handler.postDelayed(task, wait);
     }
 
@@ -411,18 +387,14 @@ final class BackgroundFreezeHook {
             return null;
         }
         Object record = callNoArg(root, "getTopResumedActivity");
-        String source = "getTopResumedActivity";
         if (record == null) {
             record = JinRecents.field(root, "mResumedActivity");
-            source = "mResumedActivity";
         }
         if (record == null) {
             record = JinRecents.field(root, "mTopResumedActivity");
-            source = "mTopResumedActivity";
         }
         if (record == null) {
             record = callNoArg(root, "getTopActivity");
-            source = "getTopActivity";
         }
         if (record == null) {
             return null;
@@ -431,7 +403,6 @@ final class BackgroundFreezeHook {
         if (pkg == null || pkg.isEmpty()) {
             return null;
         }
-        topSource = source;
         return keyOf(pkg, userIdOfRecord(record));
     }
 
@@ -522,8 +493,7 @@ final class BackgroundFreezeHook {
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");
             return sm.getMethod("getService", String.class).invoke(null, "activity_task");
-        } catch (Throwable t) {
-            log("取不到 ActivityTaskManagerService：" + t);
+        } catch (Throwable ignored) {
             return null;
         }
     }
@@ -566,43 +536,7 @@ final class BackgroundFreezeHook {
             try {
                 runnable.run();
             } catch (Throwable t) {
-                log("回调异常：" + t);
             }
         });
-    }
-
-    /** 诊断日志：/data/system/jin_bg.log，超过 32KB 丢掉前半段。 */
-    private static void log(String line) {
-        try {
-            File file = new File(LOG_PATH);
-            if (file.length() > LOG_MAX_BYTES) {
-                byte[] all = new byte[(int) file.length()];
-                java.io.FileInputStream in = new java.io.FileInputStream(file);
-                int off = 0;
-                while (off < all.length) {
-                    int n = in.read(all, off, all.length - off);
-                    if (n <= 0) {
-                        break;
-                    }
-                    off += n;
-                }
-                in.close();
-                String text = new String(all, 0, off, StandardCharsets.UTF_8);
-                int cut = text.indexOf('\n', text.length() / 2);
-                if (cut > 0) {
-                    text = text.substring(cut + 1);
-                }
-                FileOutputStream rewrite = new FileOutputStream(file, false);
-                rewrite.write(text.getBytes(StandardCharsets.UTF_8));
-                rewrite.close();
-            }
-            String stamp = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(new Date());
-            FileOutputStream out = new FileOutputStream(file, true);
-            out.write((stamp + " " + line + "\n").getBytes(StandardCharsets.UTF_8));
-            out.close();
-            //noinspection ResultOfMethodCallIgnored
-            file.setReadable(true, false);
-        } catch (Throwable ignored) {
-        }
     }
 }

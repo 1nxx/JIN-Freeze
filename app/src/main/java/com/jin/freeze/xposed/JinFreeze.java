@@ -3,19 +3,11 @@ package com.jin.freeze.xposed;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -35,9 +27,6 @@ final class JinFreeze {
     private static final String SUSPEND_TITLE = "应用已被凚冻结";
     private static final String SUSPEND_MESSAGE = "该应用已被凚暂停，左下角打开应用。";
     private static final String SUSPEND_BUTTON = "打开应用";
-    /** 自动冻结流水：system_server 直接写，凚 用 root 读进诊断包。 */
-    static final String OPS_PATH = "/data/system/jin_freeze_ops.log";
-    private static final Object OPS_LOCK = new Object();
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "jin-swipe-freeze");
@@ -51,15 +40,13 @@ final class JinFreeze {
     private JinFreeze() {
     }
 
-    /** 批量冻结：每条按自己的用户号执行；整批只落一次盘（1 行汇总 + 失败明细）。 */
-    static void freezeAll(Collection<JinHookConfig.Instance> instances, String reason) {
+    /** 批量冻结：每条按自己的用户号执行。 */
+    static void freezeAll(Collection<JinHookConfig.Instance> instances) {
         if (instances == null || instances.isEmpty()) {
             return;
         }
         final List<JinHookConfig.Instance> list = new ArrayList<>(instances);
         EXECUTOR.execute(() -> {
-            int done = 0;
-            List<String> failed = new ArrayList<>();
             for (JinHookConfig.Instance instance : list) {
                 if (instance == null || instance.pkg == null || instance.pkg.isEmpty()
                         || SELF_PKG.equals(instance.pkg) || "android".equals(instance.pkg)) {
@@ -70,25 +57,17 @@ final class JinFreeze {
                 if (!IN_FLIGHT.add(key)) {
                     continue;
                 }
-                boolean ok;
                 try {
-                    ok = freezeOne(instance.pkg, instance.userId);
-                } catch (Throwable t) {
-                    ok = false;
+                    freezeOne(instance.pkg, instance.userId);
+                } catch (Throwable ignored) {
                 } finally {
                     IN_FLIGHT.remove(key);
                 }
-                if (ok) {
-                    done++;
-                } else {
-                    failed.add(key);
-                }
             }
-            appendOps(reason, list.size(), done, failed);
         });
     }
 
-    static void freeze(String pkg, String reason, int userId) {
+    static void freeze(String pkg, int userId) {
         if (pkg == null || pkg.isEmpty()) {
             return;
         }
@@ -100,15 +79,12 @@ final class JinFreeze {
             return;
         }
         EXECUTOR.execute(() -> {
-            boolean ok;
             try {
-                ok = freezeOne(pkg, userId);
-            } catch (Throwable t) {
-                ok = false;
+                freezeOne(pkg, userId);
+            } catch (Throwable ignored) {
             } finally {
                 IN_FLIGHT.remove(key);
             }
-            appendOps(reason, 1, ok ? 1 : 0, ok ? null : Collections.singletonList(key));
         });
     }
 
@@ -116,7 +92,7 @@ final class JinFreeze {
      * 强制转暂停：不管列表是否开启「保留桌面图标」，一律走暂停，避免图标被摘掉。
      * 用于「划掉后台立即暂停」，暂停后补一刀 force-stop。
      */
-    static void freezeSuspended(String pkg, String reason, int userId) {
+    static void freezeSuspended(String pkg, int userId) {
         if (pkg == null || pkg.isEmpty()) {
             return;
         }
@@ -128,29 +104,24 @@ final class JinFreeze {
             return;
         }
         EXECUTOR.execute(() -> {
-            boolean ok;
             try {
                 if (JinHookConfig.hiddenIntent(pkg, userId)) {
-                    ok = setHidden(pkg, userId, true);
+                    setHidden(pkg, userId, true);
                     forceStop(pkg, userId);
-                } else if (isHiddenNow(pkg, userId) || isFrozenNow(pkg, userId)) {
-                    ok = true;
-                } else {
+                } else if (!isHiddenNow(pkg, userId) && !isFrozenNow(pkg, userId)) {
                     String tomb = JinHookConfig.tombMode();
                     if (!tomb.isEmpty() && JinHookConfig.tombTarget(pkg, userId)) {
                         // 即停Lite：只停进程，不暂停、不 force-stop，下次打开秒恢复
-                        ok = ProcessFreezer.freeze(pkg, userId, tomb);
+                        ProcessFreezer.freeze(pkg, userId, tomb);
                     } else {
-                        ok = setSuspended(pkg, userId, true, SUSPEND_CALLER);
+                        setSuspended(pkg, userId, true, SUSPEND_CALLER);
                         forceStop(pkg, userId);
                     }
                 }
-            } catch (Throwable t) {
-                ok = false;
+            } catch (Throwable ignored) {
             } finally {
                 IN_FLIGHT.remove(key);
             }
-            appendOps(reason, 1, ok ? 1 : 0, ok ? null : Collections.singletonList(key));
         });
     }
 
@@ -278,51 +249,6 @@ final class JinFreeze {
             }
         } catch (Throwable t) {
             android.util.Log.w("JinSwipeFreeze", "forceStop(" + pkg + ") 失败: " + t);
-        }
-    }
-
-    /** 追加一行自动冻结流水（批量时是汇总行），超过 48KB 时丢掉前半段。 */
-    private static void appendOps(String reason, int total, int done, List<String> failed) {
-        synchronized (OPS_LOCK) {
-            try {
-                File f = new File(OPS_PATH);
-                if (f.length() > 48 * 1024) {
-                    byte[] all = new byte[(int) f.length()];
-                    FileInputStream in = new FileInputStream(f);
-                    int off = 0;
-                    while (off < all.length) {
-                        int n = in.read(all, off, all.length - off);
-                        if (n <= 0) {
-                            break;
-                        }
-                        off += n;
-                    }
-                    in.close();
-                    String text = new String(all, 0, off, StandardCharsets.UTF_8);
-                    int cut = text.indexOf('\n', text.length() / 2);
-                    if (cut > 0) {
-                        text = text.substring(cut + 1);
-                    }
-                    FileOutputStream rewrite = new FileOutputStream(f, false);
-                    rewrite.write(text.getBytes(StandardCharsets.UTF_8));
-                    rewrite.close();
-                }
-                StringBuilder line = new StringBuilder();
-                line.append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-                        .format(new Date())).append(" | ").append(reason)
-                        .append(" | 共 ").append(total).append("，成功 ").append(done);
-                if (failed != null && !failed.isEmpty()) {
-                    line.append("，失败: ").append(joinLimited(failed, 400));
-                }
-                line.append('\n');
-                FileOutputStream out = new FileOutputStream(f, true);
-                out.write(line.toString().getBytes(StandardCharsets.UTF_8));
-                out.close();
-                //noinspection ResultOfMethodCallIgnored
-                f.setReadable(true, false);
-            } catch (Throwable t) {
-                android.util.Log.w("JinFreeze", "写自动冻结流水失败: " + t);
-            }
         }
     }
 

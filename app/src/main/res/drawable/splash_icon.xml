@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ 系统启动画面的中心图标。与凚原有雪花标识保持一致，按 288dp 安全区绘制。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:pivotX="54" android:pivotY="54" android:rotation="0">
+        <path android:pathData="M54,30 L54,78" android:strokeColor="#EAF6FF" android:strokeLineCap="round" android:strokeWidth="4" />
+        <path android:pathData="M54,37 L49,42 M54,37 L59,42 M54,71 L49,66 M54,71 L59,66" android:strokeColor="#BFE2FF" android:strokeLineCap="round" android:strokeWidth="3.6" />
+    </group>
+    <group android:pivotX="54" android:pivotY="54" android:rotation="60">
+        <path android:pathData="M54,30 L54,78" android:strokeColor="#EAF6FF" android:strokeLineCap="round" android:strokeWidth="4" />
+        <path android:pathData="M54,37 L49,42 M54,37 L59,42 M54,71 L49,66 M54,71 L59,66" android:strokeColor="#BFE2FF" android:strokeLineCap="round" android:strokeWidth="3.6" />
+    </group>
+    <group android:pivotX="54" android:pivotY="54" android:rotation="120">
+        <path android:pathData="M54,30 L54,78" android:strokeColor="#EAF6FF" android:strokeLineCap="round" android:strokeWidth="4" />
+        <path android:pathData="M54,37 L49,42 M54,37 L59,42 M54,71 L49,66 M54,71 L59,66" android:strokeColor="#BFE2FF" android:strokeLineCap="round" android:strokeWidth="3.6" />
+    </group>
+    <path android:fillColor="#FFFFFF" android:pathData="M54,53.2 a0.9,0.9 0 1,0 0.01,0 z" />
+</vector>

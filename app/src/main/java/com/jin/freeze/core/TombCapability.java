@@ -11,7 +11,7 @@ import java.util.Map;
  * - 模块每种方式最近一次真实结果（/data/system/jin_tomb_result）
  * - 本机 cgroup 布局、freezer 挂载、SELinux、路径可写性
  *
- * 用于两处：进入凚时提示「当前方式在本机不可用 + 建议换哪个」，以及诊断包。
+ * 用于进入凚时提示「当前方式在本机不可用 + 建议换哪个」。
  */
 public final class TombCapability {
 
@@ -423,73 +423,5 @@ public final class TombCapability {
             return "";
         }
         return result.out == null ? "" : result.out;
-    }
-
-    /** 诊断包用：即停Lite 专项完整报告。 */
-    public static String buildReport(Context context) {
-        Report r = probe(context, true);
-        StringBuilder sb = new StringBuilder();
-        sb.append("列表即停Lite 诊断\n==========\n\n");
-        sb.append("选中方式：").append(r.mode.isEmpty() ? "未开启" : r.mode).append('\n');
-        sb.append("判定：").append(r.mode.isEmpty() ? "未开启"
-                : (r.available
-                ? (r.ok ? "已生效"
-                : (!r.lastFailure.isEmpty()
-                ? "方式可用；最近一次失败：" + reasonText(r.lastFailure)
-                : "方式可用（还没实测到冻结）"))
-                : "不可用：" + r.reasonText)).append('\n');
-        sb.append("本次 boot id：").append(r.bootId.isEmpty() ? "未知" : r.bootId).append('\n');
-        if (r.suggestionMode != null) {
-            sb.append("建议：改用 ").append(r.suggestionMode)
-                    .append("（").append(r.suggestionText).append("）\n");
-        }
-        sb.append('\n');
-        sb.append("hook 状态：").append(r.hookLoaded ? "已加载到 system_server"
-                        : "未加载或本次开机未写入")
-                .append(r.hookPartial ? "（部分 hook 安装失败）" : "")
-                .append(r.hookTime > 0 ? "，加载于 " + new java.text.SimpleDateFormat(
-                        "yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
-                        .format(new java.util.Date(r.hookTime)) : "")
-                .append('\n');
-        sb.append("SELinux：").append(r.selinux.isEmpty() ? "未知" : r.selinux).append('\n');
-        sb.append("能力自检（/data/system/jin_tomb_cap）：")
-                .append(r.capRaw.isEmpty() ? "（无，模块可能未加载或还没自检）"
-                        : r.capRaw.replace("\n", " | "))
-                .append('\n');
-        sb.append('\n');
-        sb.append("cgroup 布局\n");
-        sb.append("  root 自身 cgroup：").append(r.selfCgroup.replace("\n", " | ")).append('\n');
-        sb.append("  freeze 路径：").append(r.freezePath.isEmpty() ? "未找到" : r.freezePath)
-                .append(r.freezeExists ? "（存在" : "（不存在")
-                .append(r.freezeWritable ? "，可写）" : "，不可写）").append('\n');
-        sb.append("  cgroup v1：").append(r.v1Mount ? "有 freezer 挂载" : "没有 freezer 挂载")
-                .append(r.v1Group ? "，有 FROZEN 组" : "，无 FROZEN 组").append('\n');
-        sb.append('\n');
-        sb.append("四种方式\n");
-        sb.append("  v1  ：").append(r.v1Ok ? "可用" : "不可用")
-                .append(lastOf(r, "v1")).append('\n');
-        sb.append("  v2  ：").append(r.v2Ok ? "可用" : "不可用")
-                .append(lastOf(r, "v2")).append('\n');
-        sb.append("  kill：").append(r.killOk ? "可用" : "不可用")
-                .append(lastOf(r, "kill")).append('\n');
-        sb.append("  api ：").append(r.apiOk ? "可用/未验证" : "不可用")
-                .append(lastOf(r, "api")).append('\n');
-        sb.append('\n');
-        sb.append("最近一次结果原文（/data/system/jin_tomb_result）\n")
-                .append(r.resultRaw.isEmpty() ? "（无）\n" : r.resultRaw).append('\n');
-        sb.append("hook 状态原文（/data/system/jin_hook_status）\n")
-                .append(r.hookRaw.isEmpty() ? "（无）\n" : r.hookRaw).append('\n');
-        sb.append("当前即停集合（/data/system/jin_tomb_status）\n")
-                .append(r.statusRaw.isEmpty() ? "（无）\n" : r.statusRaw).append('\n');
-        return sb.toString();
-    }
-
-    private static String lastOf(Report r, String mode) {
-        String[] value = r.results.get(mode);
-        if (value == null) {
-            return "（本次开机还没尝试过）";
-        }
-        return "；最近一次：" + ("true".equals(value[0]) ? "成功" : "失败（" + reasonText(value[1]) + "）")
-                + "，应用 " + value[2];
     }
 }

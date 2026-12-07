@@ -13,6 +13,7 @@ public final class JinModule extends XposedModule {
 
     @Override
     public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
+        removeLegacyCaptureFiles();
         Kit kit = new Kit(this);
         try {
             SwipeFreezeHook.install(param.getClassLoader(), kit);
@@ -21,14 +22,14 @@ public final class JinModule extends XposedModule {
             PreStartupHook.install(param.getClassLoader(), kit);
             DoLHook.install(param.getClassLoader(), kit);
             WakeupThawHook.install(param.getClassLoader(), kit);
-            // 只记日志的冻结探测（不改行为），排查 HyperOS 解冻来源
-            FreezeProbe.install(param.getClassLoader(), kit);
+            // 仅监听系统 thaw 入口，为「解冻拉扯统计」提供数据，不采集调用日志。
+            ThawStatsHook.install(param.getClassLoader(), kit);
         } catch (Throwable t) {
             kit.fail++;
             kit.errors.append("install:").append(t).append(';');
             android.util.Log.e("JinSwipeFreeze", "install 失败", t);
         }
-        // 落盘 hook 安装结果：App 诊断包和「方式不可用」提示据此判断是路径问题还是模块没装上
+        // 保存 hook 安装状态，供「冻结方式不可用」提示判断模块是否加载成功
         writeHookStatus(kit);
         // 开机显式预热一次配置：不依赖「先打开凚做过动作」，hook 装好就按磁盘名单生效
         try {
@@ -45,6 +46,25 @@ public final class JinModule extends XposedModule {
         // 上次开机的冻结结果不能带进本次判定（文件里没有 boot id，留着会误判方式不可用）
         resetTombResult();
         scheduleCapabilityReport();
+    }
+
+    /** 清理旧版仅供故障排查的文件日志；当前版本不再生成这些文件。 */
+    private static void removeLegacyCaptureFiles() {
+        String[] paths = {
+                "/data/system/jin_freeze_probe.log",
+                "/data/system/jin_freeze_ops.log",
+                "/data/system/jin_bg.log"
+        };
+        for (String path : paths) {
+            try {
+                java.io.File file = new java.io.File(path);
+                if (file.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     /** 清掉上次开机的即停结果，保证 App 判定只看本次开机的真实尝试。 */

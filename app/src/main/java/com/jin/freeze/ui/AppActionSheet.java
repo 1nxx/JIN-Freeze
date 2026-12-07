@@ -175,40 +175,56 @@ public final class AppActionSheet {
      */
     public static void show(Context c, String label, Drawable icon, boolean frozen,
                             int wallpaperMode, int bgAlphaPct, Actions actions) {
+        show(c, label, icon, frozen, wallpaperMode, bgAlphaPct,
+                new BottomSheetDialog(c, R.style.Theme_Jin_Sheet), actions);
+    }
+
+    /**
+     * 允许 Service 宿主注入自定义 BottomSheetDialog。
+     * Activity 继续使用普通 BottomSheet；Overlay Service 则注入 TYPE_APPLICATION_OVERLAY 子窗口，
+     * 否则长按动作单仍会按普通 Activity Dialog 创建，可能被主 Overlay 压住或因 token 不匹配失败。
+     */
+    public static void show(Context c, String label, Drawable icon, boolean frozen,
+                            int wallpaperMode, int bgAlphaPct,
+                            BottomSheetDialog providedSheet, Actions actions) {
         // 用自带样式：窗口与 BottomSheet 底板都是透明，否则系统默认的方角白底会盖住卡片圆角
-        final BottomSheetDialog sheet = new BottomSheetDialog(c, R.style.Theme_Jin_Sheet);
+        final BottomSheetDialog sheet = providedSheet != null ? providedSheet
+                : new BottomSheetDialog(c, R.style.Theme_Jin_Sheet);
+        // 构造视图时使用 Dialog 自己的主题 Context；Service 的 Application Context
+        // 不一定继承 Theme_Jin_Sheet，直接用 Service Context 会造成颜色/Selectable 背景属性不一致。
+        final Context sheetContext = sheet.getContext();
         // 勾了「同步长按选项框」时用本形态那张壁纸做底（含它自己的模糊度），上面压一层深色 scrim 保证字和图可读
         final android.graphics.Bitmap wallpaper =
-                WallpaperSource.sheetBgOn(c)
-                        ? WallpaperSource.sheetBitmap(c, wallpaperMode) : null;
+                WallpaperSource.sheetBgOn(sheetContext)
+                        ? WallpaperSource.sheetBitmap(sheetContext, wallpaperMode) : null;
         final boolean onWallpaper = wallpaper != null;
-        final int wpDim = WallpaperSource.brightnessPct(c, wallpaperMode);
+        final int wpDim = WallpaperSource.brightnessPct(sheetContext, wallpaperMode);
         final int fg = onWallpaper ? Ui.wallpaperFg(wallpaper, wpDim) : Ui.TEXT_PRIMARY;
-        final int iconFg = onWallpaper ? Ui.wallpaperFg(wallpaper, wpDim) : Ui.primary(c);
-        final int lineColor = onWallpaper ? Ui.wallpaperDivider(wallpaper, wpDim) : Ui.color(c, R.color.divider);
+        final int iconFg = onWallpaper ? Ui.wallpaperFg(wallpaper, wpDim) : Ui.primary(sheetContext);
+        final int lineColor = onWallpaper ? Ui.wallpaperDivider(wallpaper, wpDim) : Ui.color(sheetContext, R.color.divider);
         // 外层留边、内层圆角：左右 26dp；底部贴着半屏面板底边，
         // 卡片下沿略低于底部冻结按钮区域，视觉上从面板底部掀起
-        android.widget.FrameLayout outer = new android.widget.FrameLayout(c);
-        outer.setPadding(Ui.dp(c, 26), 0, Ui.dp(c, 26), Ui.dp(c, 2));
+        android.widget.FrameLayout outer = new android.widget.FrameLayout(sheetContext);
+        outer.setPadding(Ui.dp(sheetContext, 26), 0, Ui.dp(sheetContext, 26), Ui.dp(sheetContext, 2));
 
         // 底色/壁纸按宿主页的背景透明度一起淡出：0 = 全透明，100 = 实心
         final int bgAlpha = Math.round(255f * Math.max(0, Math.min(100, bgAlphaPct)) / 100f);
-        LinearLayout content = new LinearLayout(c);
+        LinearLayout content = new LinearLayout(sheetContext);
         content.setOrientation(LinearLayout.VERTICAL);
         Drawable cardBg;
         if (onWallpaper) {
             cardBg = Ui.wallpaperWithScrim(wallpaper, wpDim);
         } else {
-            cardBg = androidx.core.content.ContextCompat.getDrawable(c, R.drawable.bg_dialog).mutate();
+            cardBg = androidx.core.content.ContextCompat.getDrawable(sheetContext, R.drawable.bg_dialog).mutate();
         }
         cardBg.setAlpha(bgAlpha);
         content.setBackground(cardBg);
         // 液态皮肤：选项卡片垫上流动色光再盖玻璃（只盖玻璃 = 透明但没渲染）
-        if (Skin.liquid(c)) {
-            content.setBackground(Ui.liquidLayerBg(c, Skin.night(c),
-                    Ui.liquidGlassPct(Skin.night(c)), Ui.promptRadius(c)));
+        if (Skin.liquid(sheetContext)) {
+            content.setBackground(Ui.liquidLayerBg(sheetContext, Skin.night(sheetContext),
+                    Ui.liquidGlassPct(Skin.night(sheetContext)), Ui.promptRadius(sheetContext)));
         }
-        final int radius = Ui.promptRadius(c);
+        final int radius = Ui.promptRadius(sheetContext);
         content.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override
             public void getOutline(View view, android.graphics.Outline outline) {
@@ -216,32 +232,32 @@ public final class AppActionSheet {
             }
         });
         content.setClipToOutline(true);
-        content.setPadding(0, Ui.dp(c, 2), 0, Ui.dp(c, 6));
+        content.setPadding(0, Ui.dp(sheetContext, 2), 0, Ui.dp(sheetContext, 6));
         outer.addView(content, new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout header = new LinearLayout(c);
+        LinearLayout header = new LinearLayout(sheetContext);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Ui.dp(c, 15), Ui.dp(c, 9), Ui.dp(c, 15), Ui.dp(c, 7));
-        ImageView headIcon = new ImageView(c);
+        header.setPadding(Ui.dp(sheetContext, 15), Ui.dp(sheetContext, 9), Ui.dp(sheetContext, 15), Ui.dp(sheetContext, 7));
+        ImageView headIcon = new ImageView(sheetContext);
         if (icon != null) {
             headIcon.setImageDrawable(icon);
         } else {
             headIcon.setImageResource(android.R.drawable.sym_def_app_icon);
         }
-        header.addView(headIcon, new LinearLayout.LayoutParams(Ui.dp(c, 28), Ui.dp(c, 28)));
-        TextView headName = Ui.text(c, label, 14, fg, true);
+        header.addView(headIcon, new LinearLayout.LayoutParams(Ui.dp(sheetContext, 28), Ui.dp(sheetContext, 28)));
+        TextView headName = Ui.text(sheetContext, label, 14, fg, true);
         headName.setSingleLine(true);
         headName.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        nameLp.leftMargin = Ui.dp(c, 12);
+        nameLp.leftMargin = Ui.dp(sheetContext, 12);
         header.addView(headName, nameLp);
         content.addView(header);
-        divider(c, content, 18, lineColor);
+        divider(sheetContext, content, 18, lineColor);
 
-        addItem(c, content, sheet, R.drawable.ic_action_run, "运行", actions::run, fg, iconFg);
+        addItem(sheetContext, content, sheet, R.drawable.ic_action_run, "运行", actions::run, fg, iconFg);
         boolean hidden = actions.hidden();
         boolean suspended = actions.suspended();
         // 文案跟着这个应用实际走的方式：暂停通道用「暂停 / 取消暂停」，停用通道用「冻结 / 解冻」
@@ -257,40 +273,40 @@ public final class AppActionSheet {
             freezeIcon = R.drawable.ic_sc_fab_freeze;
             freezeText = "冻结";
         }
-        addItem(c, content, sheet, freezeIcon, freezeText, actions::toggleFreeze, fg, iconFg);
+        addItem(sheetContext, content, sheet, freezeIcon, freezeText, actions::toggleFreeze, fg, iconFg);
         // 隐藏与冻结/解冻相互独立：开了隐藏模式，或当前就是隐藏态时，额外给一行
         if (actions.hideMode() || hidden) {
             // 与列表角标、快面板「隐藏应用」同一套眼睛符号：隐藏带斜杠、取消隐藏不带斜杠
-            addItem(c, content, sheet,
+            addItem(sheetContext, content, sheet,
                     hidden ? R.drawable.ic_qp_eye : R.drawable.ic_qp_eye_hidden,
                     hidden ? "取消隐藏" : "隐藏", actions::toggleHide, fg, iconFg);
         }
         if (actions.tagMoveEnabled()) {
-            addItem(c, content, sheet, R.drawable.ic_action_tag, "更改标签页", actions::moveTab, fg, iconFg);
+            addItem(sheetContext, content, sheet, R.drawable.ic_action_tag, "更改标签页", actions::moveTab, fg, iconFg);
         }
         // 移动图标：紧跟在「更改标签页」下方、多选上方
         if (actions.moveIconEnabled()) {
-            addItem(c, content, sheet, R.drawable.ic_action_move, "移动图标",
+            addItem(sheetContext, content, sheet, R.drawable.ic_action_move, "移动图标",
                     actions::startMoveMode, fg, iconFg);
         }
         // 多选入口：紧跟在「更改标签页」下方
         if (actions.multiSelectEnabled()) {
-            addItem(c, content, sheet, R.drawable.ic_check_badge, "多选",
+            addItem(sheetContext, content, sheet, R.drawable.ic_check_badge, "多选",
                     actions::startMultiSelect, fg, iconFg);
         }
         // 重命名：放在多选下面，只改列表里的显示名称
         if (actions.renameEnabled()) {
-            addItem(c, content, sheet, R.drawable.ic_action_edit, "重命名",
+            addItem(sheetContext, content, sheet, R.drawable.ic_action_edit, "重命名",
                     actions::renameApp, fg, iconFg);
         }
-        addItem(c, content, sheet, R.drawable.ic_action_app_info, "应用管理", actions::appSettings, fg, iconFg);
+        addItem(sheetContext, content, sheet, R.drawable.ic_action_app_info, "应用管理", actions::appSettings, fg, iconFg);
         if (actions.pinHomeEnabled()) {
-            addItem(c, content, sheet, R.drawable.ic_action_home, "添加到桌面", actions::pinHome, fg, iconFg);
+            addItem(sheetContext, content, sheet, R.drawable.ic_action_home, "添加到桌面", actions::pinHome, fg, iconFg);
         }
         // 冻结白名单：在「添加到桌面」下面；已在白名单时同一枚盾牌图标，勾换成叉
         if (actions.whitelistEnabled()) {
             boolean inWhite = actions.whitelisted();
-            addItem(c, content, sheet,
+            addItem(sheetContext, content, sheet,
                     inWhite ? R.drawable.ic_action_whitelist_off : R.drawable.ic_action_whitelist,
                     inWhite ? "移出白名单" : "添加到白名单",
                     actions::toggleWhitelist, fg, iconFg);
@@ -298,7 +314,7 @@ public final class AppActionSheet {
         // 即停Lite：未豁免时给「不执行即停机制」，已豁免时给「执行即停机制」，只显示适用的一项
         if (actions.tombExemptEnabled()) {
             boolean exempt = actions.tombExempt();
-            addItem(c, content, sheet,
+            addItem(sheetContext, content, sheet,
                     exempt ? R.drawable.ic_tomb_action_on : R.drawable.ic_tomb_action_off,
                     exempt ? "执行即停机制" : "不执行即停机制",
                     actions::toggleTombExempt, fg, iconFg);
@@ -307,19 +323,19 @@ public final class AppActionSheet {
         // 打开后图标常驻红标、底部冻结按钮变成「完成」勾选
         if (actions.quickRemoveEnabled()) {
             boolean on = actions.quickRemoveOn();
-            addItem(c, content, sheet, R.drawable.ic_action_batch_remove,
+            addItem(sheetContext, content, sheet, R.drawable.ic_action_batch_remove,
                     on ? "退出批量移除" : "批量移除应用",
                     actions::toggleQuickRemove, fg, iconFg);
         }
         if (actions.listRemoveEnabled() && actions.inList()) {
-            addItem(c, content, sheet, R.drawable.ic_minus, "从列表移除",
+            addItem(sheetContext, content, sheet, R.drawable.ic_minus, "从列表移除",
                     actions::removeFromList, fg, iconFg);
-            addItem(c, content, sheet, R.drawable.ic_action_circle_unlock,
+            addItem(sheetContext, content, sheet, R.drawable.ic_action_circle_unlock,
                     suspended ? "移除列表并取消暂停" : "移除列表并解冻",
                     actions::removeAndUnfreeze, fg, iconFg);
         }
 
-        ScrollView sv = new ScrollView(c);
+        ScrollView sv = new ScrollView(sheetContext);
         // 去掉右侧滚动条：菜单内容变长时那条竖线既突兀又多出一条「尾巴」
         sv.setVerticalScrollBarEnabled(false);
         sv.addView(outer);

@@ -15,7 +15,7 @@ public class ModuleEntryActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        startActivity(new Intent(this, LaunchActivity.class));
+        startActivity(new Intent(this, PanelEntryActivity.class));
         finish();
     }
 }

@@ -141,7 +141,7 @@ final class ProcessFreezer {
         }
         if (ok) {
             recordResult(mode, true, "ok", pkg);
-            // 与 FreezeProbe 的解冻统计配对：系统刚解冻过就一直算一次拉扯
+            // 与 ThawStatsHook 的解冻统计配对：系统刚解冻过就一直算一次拉扯
             ThawStats.onOurFreeze(pkg, userId, uid);
             synchronized (TOMB) {
                 TOMB.put(pkg, new String[]{mode, joinPids(pids)});
@@ -528,7 +528,7 @@ final class ProcessFreezer {
         return found;
     }
 
-    /** 记录每种方式最近一次的实测结果，供 App 提示与诊断包读取。 */
+    /** 记录每种方式最近一次的实测结果，供 App 提示与推荐读取。 */
     private static void recordResult(String mode, boolean ok, String reason, String pkg) {
         synchronized (LAST_RESULT) {
             LAST_RESULT.put(mode, ok + "|" + reason + "|" + (pkg == null ? "" : pkg)

@@ -214,15 +214,6 @@ public final class AppIconCache {
         }
     }
 
-    /** 供诊断导出：与列表同一套主题图标逻辑（图标包优先，其次启动器）。 */
-    public static Drawable loadThemed(Context c, String pkg) {
-        if (c == null || pkg == null) {
-            return null;
-        }
-        ensureThemeSignature(c);
-        return themedIcon(c, pkg);
-    }
-
     /**
      * APK 自带图标：直接从应用自己的资源里解码，绕开 PackageManager.loadIcon。
      * ColorOS / Oplus 在 loadIcon 链路上挂了 OplusUXIconLoader，返回值会被替换成
@@ -289,11 +280,9 @@ public final class AppIconCache {
                 try {
                     Bitmap bmp = android.graphics.BitmapFactory.decodeFile(pick.getAbsolutePath());
                     if (bmp != null) {
-                        diag("  → UxIcon 命中: " + pick.getAbsolutePath());
                         return new BitmapDrawable(c.getResources(), bmp);
                     }
                 } catch (Throwable t) {
-                    diag("  → UxIcon 读取失败: " + t);
                 }
             }
             // 没有完整图标：尝试 recfg(前景) + recbg(背景) 合成
@@ -366,43 +355,10 @@ public final class AppIconCache {
                 cv.drawBitmap(back, 0, 0, null);
             }
             cv.drawBitmap(front, 0, 0, null);
-            diag("  → UxIcon 分层合成: " + fg.getAbsolutePath()
-                    + (bg == null ? "" : " + " + bg.getAbsolutePath()));
             return new BitmapDrawable(c.getResources(), out);
         } catch (Throwable t) {
-            diag("  → UxIcon 分层合成失败: " + t);
             return null;
         }
-    }
-
-    /** 诊断用：列出某包在 ColorOS UxIcon 缓存目录里的全部文件（文件名 + 大小）。 */
-    public static String uxIconDirDiag(String pkg) {
-        StringBuilder sb = new StringBuilder();
-        if (pkg == null) {
-            return "（包名空）\n";
-        }
-        String[] roots = {"/data/oplus/uxicons", "/data/oppo/uxicons"};
-        boolean any = false;
-        for (String root : roots) {
-            File dir = new File(root, pkg);
-            File[] files = dir.listFiles();
-            if (files == null || files.length == 0) {
-                continue;
-            }
-            any = true;
-            sb.append("  ").append(dir.getAbsolutePath()).append(" :\n");
-            for (File f : files) {
-                if (f == null) {
-                    continue;
-                }
-                sb.append("    ").append(f.isDirectory() ? "[D] " : "    ")
-                        .append(f.getName()).append("  ").append(f.length()).append("B\n");
-            }
-        }
-        if (!any) {
-            sb.append("  （UxIcon 缓存目录不存在或不可读）\n");
-        }
-        return sb.toString();
     }
 
     /** ColorOS / Oplus：系统设置里当前选中的第三方图标包包名（进程内缓存，换主题时清空）。 */
@@ -465,11 +421,6 @@ public final class AppIconCache {
         return o != null ? o : systemIconPack(c);
     }
 
-    /** 系统设置里的图标包（不受手动指定影响），供设置页与诊断展示。 */
-    public static String systemIconPackName(Context c) {
-        return systemIconPack(c);
-    }
-
     /**
      * 枚举已安装图标包（ADW / GO 两种标准 action，与冰箱 B0/v 的做法一致），
      * 返回 {包名, 显示名}。仅用于给用户手选，取不到不影响跟随系统。
@@ -513,46 +464,25 @@ public final class AppIconCache {
 
     private static Drawable iconPackIcon(Context c, String pkg) {
         String pack = activeIconPack(c);
-        final boolean dbg = diagActive;
-        if (dbg) {
-            diag("iconPackIcon pkg=" + pkg + " icon_pack_name=" + pack);
-        }
         if (pack == null || pack.equals(c.getPackageName())) {
-            if (dbg) {
-                diag("  → 跳过（图标包未设置或自身）");
-            }
             return null;
         }
         try {
             Context pc = packContext(c, pack);
-            if (dbg) {
-                diag("  → createPackageContext OK: " + pc);
-            }
             ensurePackMap(pc, pack);
             Map<String, String> map = packMap;
             String name = map == null ? null : map.get(pkg);
             if (name == null) {
                 // 兜底：图标包里常用「包名把点换成下划线」命名
                 name = pkg.replace('.', '_');
-                if (dbg) {
-                    diag("  → map 未命中，兜底 name=" + name);
-                }
-            } else if (dbg) {
-                diag("  → map 命中 name=" + name);
             }
             Resources r = pc.getResources();
             int id = packDrawableId(r, pack, name);
-            if (dbg) {
-                diag("  → drawableId=" + id);
-            }
             if (id == 0) {
                 return null;
             }
             return r.getDrawable(id, c.getTheme());
-        } catch (Throwable t) {
-            if (dbg) {
-                diag("  → createPackageContext 失败: " + t);
-            }
+        } catch (Throwable ignored) {
             return null;
         }
     }
@@ -562,35 +492,6 @@ public final class AppIconCache {
     /** 图标包 Context 缓存：createPackageContext 每次要解析一遍对方包，逐个图标调用非常慢。 */
     private static volatile Context packCtx;
     private static volatile String packCtxPkg;
-    /** 诊断日志：diagnostics 调用时重置，图标包解析关键步骤往里 append。 */
-    private static volatile StringBuilder diagLog = new StringBuilder();
-    /** 只有正在导出诊断包时才收集日志；平时逐图标拼字符串会明显拖慢解码。 */
-    private static volatile boolean diagActive;
-
-    /** 诊断包导出前先调这个，再跑 loadThemed / systemDrawable，完事后用 {@link #takeDiagLog} 取。 */
-    public static void startDiag() {
-        diagLog = new StringBuilder();
-        diagActive = true;
-    }
-
-    public static String takeDiagLog() {
-        diagActive = false;
-        StringBuilder sb = diagLog;
-        diagLog = new StringBuilder();
-        return sb == null ? "" : sb.toString();
-    }
-
-    private static void diag(String msg) {
-        if (!diagActive) {
-            return;
-        }
-        StringBuilder sb = diagLog;
-        if (sb == null) {
-            return;
-        }
-        sb.append(msg).append('\n');
-    }
-
     /** 复用图标包的 Context/Resources，避免每取一张图都重新 createPackageContext。 */
     private static Context packContext(Context c, String pack) throws Exception {
         Context cached = packCtx;
@@ -608,15 +509,12 @@ public final class AppIconCache {
     /** 解析图标包的 appfilter.xml（标准图标包）与 allApps.xml（OPPO 图标包）。 */
     private static synchronized void ensurePackMap(Context pc, String pack) {
         if (pack.equals(packMapPkg) && packMap != null) {
-            diag("ensurePackMap skip (cached) pack=" + pack + " size=" + packMap.size());
             return;
         }
-        diag("ensurePackMap begin pack=" + pack);
         Map<String, String> map = new HashMap<>();
         Resources r = pc.getResources();
         loadAppFilter(r, pack, map);
         loadOppoAllApps(pc, r, pack, map);
-        diag("ensurePackMap done size=" + map.size());
         packMap = map;
         packMapPkg = pack;
     }
@@ -624,7 +522,6 @@ public final class AppIconCache {
     private static void loadAppFilter(Resources r, String pack, Map<String, String> map) {
         try {
             int xml = r.getIdentifier("appfilter", "xml", pack);
-            diag("  appfilter.xml id=" + xml);
             if (xml == 0) {
                 return;
             }
@@ -644,9 +541,7 @@ public final class AppIconCache {
                 }
             }
             xp.close();
-            diag("  appfilter.xml 解析 " + n + " 条");
         } catch (Throwable t) {
-            diag("  appfilter.xml 异常: " + t);
         }
     }
 
@@ -677,7 +572,6 @@ public final class AppIconCache {
                 in = pc.getAssets().open("allApps.xml");
                 source = "assets/allApps.xml";
             }
-            diag("  allApps.xml 来源=" + source);
             XmlPullParser xp = XmlPullParserFactory.newInstance().newPullParser();
             xp.setInput(in, "UTF-8");
             int ev;
@@ -699,9 +593,7 @@ public final class AppIconCache {
                     n++;
                 }
             }
-            diag("  allApps.xml 解析 " + n + " 条");
         } catch (Throwable t) {
-            diag("  allApps.xml 异常 (" + source + "): " + t);
         } finally {
             try {
                 if (in != null) {

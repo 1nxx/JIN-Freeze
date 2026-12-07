@@ -82,8 +82,8 @@ public final class ShortcutPin {
      * 单个快捷方式（长按菜单 / 应用页）：直接请求，桌面弹一次确认框。
      * key 可以是「pkg」也可以是「pkg@999」，分身会拿到独立的快捷方式 ID。
      */
-    public static void pin(android.app.Activity a, String key, CharSequence name, Drawable icon) {
-        request(a, key, name, icon, null);
+    public static void pin(Context context, String key, CharSequence name, Drawable icon) {
+        request(context, key, name, icon, null);
     }
 
     /**
