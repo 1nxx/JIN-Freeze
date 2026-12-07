@@ -32,6 +32,8 @@ final class DoLHook {
      * 之前等 300ms 仍会被更晚到达的 kill 打断（实测 369ms），不如从根上不产生 kill。
      */
     private static final long ENABLE_SETTLE_MS = 50L;
+    /** 清 suspend 标记后等后台解暂停收尾的最长时间；超时也放行，避免卡 system_server 主线程。 */
+    private static final long UNSUSPEND_WAIT_MS = 250L;
 
     private DoLHook() {
     }
@@ -84,8 +86,12 @@ final class DoLHook {
         // 否则只有 QueryShield 伪造的启用态，系统里包还是停用，凚列表对不上、
         // 应用退出后进程被杀，再从列表点启动就成了冷启动）
         boolean launcherStart = isFromLauncher(request, intent);
+        // 无感跳转唤醒：仅应用间跳转（调用方是第三方应用，非桌面、非凚自身）触发，
+        // 与网页免解链的「任意来源」区分开。命中后解冻并在退后台时自动回冻。
+        boolean appJump = JinHookConfig.jumpThawEnabled() && !launcherStart
+                && isThirdPartyCaller(request, intent);
         if (!JinHookConfig.silentOpenEnabled() && !JinHookConfig.linkThawEnabled()
-                && !(JinHookConfig.launcherShowEnabled() && launcherStart)) {
+                && !appJump && !(JinHookConfig.launcherShowEnabled() && launcherStart)) {
             return;
         }
         ActivityInfo activityInfo = (ActivityInfo) getField(request, "activityInfo");
@@ -97,18 +103,23 @@ final class DoLHook {
             ApplicationInfo app = activityInfo.applicationInfo;
             if ((app.flags & FLAG_SUSPENDED) != 0) {
                 // 只清启动用的 suspend 标记，不在 system_server 主线程里做解暂停的重活
-                // （在 ActivityStarter 里同步调 PMS 可能卡死主线程，触发 Watchdog 重启系统）
+                // （在 ActivityStarter 里同步调 PMS 可能卡死主线程，触发 Watchdog 重启系统）。
                 app.flags &= ~FLAG_SUSPENDED;
                 kit.log("DoL 清除 suspend 标记: " + pkg);
-                {
-                    // 清标记先放行这次启动，真正解暂停放到后台线程做，
-                    // 避免在 ActivityStarter 主线程同步调 PMS 造成状态不一致（resume 崩溃/重载）。
-                    // 真解冻后应用是非 suspended，可正常启动与播放。
-                    JinFreeze.unfreezeNowAsync(pkg, targetUser);
-                    kit.log((JinHookConfig.linkThawEnabled() ? "免解链" : "静默打开")
-                            + "解暂停: " + pkg);
+                // 真正解暂停放后台线程，但放行前短超时等它收尾：否则本次启动请求
+                // 仍带着旧的 suspend 状态被系统拦下，表现为「要点好几次才拉起」。
+                // 只等后台任务的 Future（最多 250ms），不在主线程同步调 PMS。
+                java.util.concurrent.Future<?> unfreeze = JinFreeze.unfreezeNowAsync(pkg, targetUser);
+                try {
+                    unfreeze.get(UNSUSPEND_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (Throwable ignored) {
                 }
+                kit.log((JinHookConfig.linkThawEnabled() ? "免解链" : "静默打开")
+                        + "解暂停完成: " + pkg);
+                // 重新解析，让后续校验拿到不带 suspend 标记的 activityInfo
+                resolveAgain(starterObj, request, pkg, kit);
             }
+            scheduleRefreeze(pkg, targetUser, appJump);
             return;
         }
         // 解析不到 ActivityInfo，或解析到了但系统里仍是停用：disable-user 冻结，
@@ -126,18 +137,45 @@ final class DoLHook {
         // 启用不杀进程后不会再出现「起来又被 kill」，这里只留一点缓冲让 PMS
         // 的状态同步到解析缓存，避免 resolveActivity 拿到旧的停用态。
         SystemClock.sleep(ENABLE_SETTLE_MS);
-        Object supervisor = getField(starterObj, "mSupervisor");
-        Method resolve = null;
-        for (Method method : request.getClass().getDeclaredMethods()) {
-            if ("resolveActivity".equals(method.getName()) && method.getParameterCount() == 1) {
-                resolve = method;
-                break;
+        resolveAgain(starterObj, request, pkg, kit);
+        scheduleRefreeze(pkg, targetUser, appJump);
+    }
+
+    /** 重新解析 activityInfo：清 suspend 标记 / 真启用之后都走一次，让本次启动拿到新状态。 */
+    private static void resolveAgain(Object starterObj, Object request, String pkg, HookKit kit) {
+        try {
+            Object supervisor = getField(starterObj, "mSupervisor");
+            Method resolve = null;
+            for (Method method : request.getClass().getDeclaredMethods()) {
+                if ("resolveActivity".equals(method.getName()) && method.getParameterCount() == 1) {
+                    resolve = method;
+                    break;
+                }
             }
+            if (resolve != null && supervisor != null) {
+                resolve.setAccessible(true);
+                resolve.invoke(request, supervisor);
+                kit.log("DoL resolveActivity 完成: " + pkg);
+            }
+        } catch (Throwable t) {
+            kit.log("DoL resolveActivity 失败 " + pkg + ": " + t);
         }
-        if (resolve != null && supervisor != null) {
-            resolve.setAccessible(true);
-            resolve.invoke(request, supervisor);
-            kit.log("DoL resolveActivity 完成: " + pkg);
+    }
+
+    /**
+     * 解冻后按来源登记回冻：
+     * - 跳转唤醒（appJump）：用 jump_refreeze（默认 120 秒）；
+     * - 网页免解链（link_thaw）：用 link_refreeze（默认不回冻）。
+     * 静默打开/桌面图标启动不登记回冻，回冻仍交给划卡/锁屏通道。
+     * 只有真正「本次执行了免解链或跳转唤醒解冻」才调度，避免影响其它通道。
+     */
+    private static void scheduleRefreeze(String pkg, int userId, boolean appJump) {
+        if (appJump) {
+            RefreezeScheduler.schedule(pkg, userId,
+                    JinHookConfig.jumpRefreezeSeconds(), true);
+        } else if (JinHookConfig.linkThawEnabled()) {
+            RefreezeScheduler.schedule(pkg, userId,
+                    JinHookConfig.linkRefreezeSeconds(), false);
         }
     }
 
@@ -162,38 +200,61 @@ final class DoLHook {
         }
     }
 
+    /**
+     * 调用方是不是「第三方应用」：callingPackage 非空、不是凚自身、不是桌面。
+     * 用于区分「应用间跳转」（购物拉起支付）与桌面图标启动/系统自身启动。
+     * 取不到 callingPackage 时保守返回 false（不触发跳转唤醒，按原逻辑走）。
+     */
+    private static boolean isThirdPartyCaller(Object request, Intent intent) {
+        try {
+            Object caller = getField(request, "callingPackage");
+            String c = caller instanceof String ? (String) caller : null;
+            if (c == null || c.isEmpty()) {
+                // callingPackage 取不到（PendingIntent / 系统代发）时，用意图特征兜底：
+                // 显式指定组件且不是桌面入口的跳转，仍按应用间跳转处理，保证托管让路生效。
+                return intent != null && intent.getComponent() != null
+                        && !intent.hasCategory(Intent.CATEGORY_LAUNCHER);
+            }
+            if (c.equals("com.jin.freeze") || c.equals("android")) {
+                return false;
+            }
+            String home = homePackage();
+            return home == null || !home.equals(c);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /** 系统当前桌面包名（PackageManagerInternal.getHomeActivities）；取不到返回 null。 */
     private static volatile String homePackage;
     private static volatile boolean homeResolved;
 
     private static String homePackage() {
-        if (homeResolved) {
+        // 只有真正解析成功才缓存：开机早期 PMI 还没注册时不要永久缓存 null
+        if (homeResolved && homePackage != null) {
             return homePackage;
         }
-        homeResolved = true;
         try {
-            Class<?> localServices = Class.forName("com.android.server.LocalServices");
-            Class<?> pmiClass = Class.forName("android.content.pm.PackageManagerInternal");
-            Object pmi = localServices.getMethod("getService", Class.class).invoke(null, pmiClass);
-            if (pmi == null) {
-                return null;
-            }
-            for (Method method : pmi.getClass().getMethods()) {
-                if (!"getHomeActivities".equals(method.getName())
-                        || method.getParameterCount() != 1) {
-                    continue;
-                }
-                java.util.ArrayList<Object> out = new java.util.ArrayList<>();
-                method.invoke(pmi, out);
-                for (Object info : out) {
-                    Object ai = getField(info, "activityInfo");
-                    Object name = ai == null ? null : getField(ai, "packageName");
-                    if (name instanceof String) {
-                        homePackage = (String) name;
-                        break;
+            Object pmi = JinFreeze.packageManagerInternal();
+            if (pmi != null) {
+                for (Method method : pmi.getClass().getMethods()) {
+                    if (!"getHomeActivities".equals(method.getName())
+                            || method.getParameterCount() != 1) {
+                        continue;
                     }
+                    java.util.ArrayList<Object> out = new java.util.ArrayList<>();
+                    method.invoke(pmi, out);
+                    for (Object info : out) {
+                        Object ai = getField(info, "activityInfo");
+                        Object name = ai == null ? null : getField(ai, "packageName");
+                        if (name instanceof String) {
+                            homePackage = (String) name;
+                            homeResolved = true;
+                            break;
+                        }
+                    }
+                    break;
                 }
-                break;
             }
         } catch (Throwable ignored) {
             // 查询失败就只认 CATEGORY_LAUNCHER 这一条判据

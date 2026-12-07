@@ -12,6 +12,13 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
+        <!-- 典藏风格：上半部分白色圆角卡片容器。其它风格保持透明、无边距、无内边距，视觉零影响。 -->
+        <LinearLayout
+            android:id="@+id/header_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
         <!-- 顶栏：左侧 返回+设置，右侧 减号+加号，标题以屏幕为基准绝对居中 -->
         <FrameLayout
             android:id="@+id/page_header"
@@ -54,6 +61,17 @@
                 android:text="冻结列表"
                 android:textColor="@color/text_primary"
                 android:textSize="@dimen/page_header_title_size" />
+
+            <!-- 典藏风格副标题：仅「典藏」全屏风格显示，实时冻结统计 + 静态后缀 -->
+            <TextView
+                android:id="@+id/dianzang_subtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="start|top"
+                android:singleLine="true"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp"
+                android:visibility="gone" />
 
             <LinearLayout
                 android:id="@+id/header_right_group"
@@ -121,6 +139,7 @@
                 android:textSize="14sp" />
 
             <LinearLayout
+                android:id="@+id/tab_row"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
@@ -176,6 +195,9 @@
                     android:textColor="@color/blue"
                     android:textSize="12sp" />
             </LinearLayout>
+        </LinearLayout>
+
+        <!-- /header_card：典藏卡片到此结束，下半部分（列表 / 底栏）保持默认 -->
         </LinearLayout>
 
         <TextView

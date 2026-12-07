@@ -104,14 +104,19 @@ public final class Skin {
     }
 
     /**
-     * 当前皮肤值。没存过这个键时：出厂默认是「默认」（典藏，值 {@link #TREASURE}）；
-     * 但如果用户已经设过自定义壁纸（老版本升级上来），保持 {@link #DEFAULT}，壁纸才不会被铺底盖掉。
+     * 当前皮肤值。没存过这个键时固定「默认」（典藏，{@link #TREASURE}）。
+     *
+     * <p>2026-12-07 修：原逻辑按「有没有壁纸键」在 TREASURE / DEFAULT 之间选默认皮肤，
+     * 而壁纸键是全屏裸键 / 半屏 panel_ 前缀两套、且删壁纸后可能残留，导致同一个
+     * 「默认皮肤」在 TREASURE（浅 #EBF3FC 纯色 / 深 ClassicGrayBg #171B22）与
+     * DEFAULT（浅渐变带色团 / 深 GlassBg 老深蓝黑）之间跳变——用户表现为浅色会
+     * 「变成另一个颜色」、深色换好的深灰又跳回老深蓝。现在固定返回 TREASURE，
+     * 与设置页皮肤列表第一项「默认」一致；手动选过皮肤的用户仍走下面的存档分支。
      */
     public static int get(Context c) {
         SharedPreferences p = prefs(c);
         if (!p.contains(KEY)) {
-            boolean hasWallpaper = p.contains("wallpaper_uri") || p.contains("panel_wallpaper_uri");
-            return hasWallpaper ? DEFAULT : TREASURE;
+            return TREASURE;
         }
         return valid(p.getInt(KEY, TREASURE));
     }

@@ -49,6 +49,12 @@ public final class JinHookConfig {
         final boolean silentOpen;
         /** 网页免解链启动：任意来源启动冻结应用先解冻再放行。 */
         final boolean linkThaw;
+        /** 网页免解链启动后的回冻延时：-1 不回冻 / 0 立即 / 1-300 秒。 */
+        final int linkRefreeze;
+        /** 无感跳转唤醒：应用间跳转拉起冻结应用时临时解冻。 */
+        final boolean jumpThaw;
+        /** 无感跳转唤醒的回冻延时：-1 不回冻 / 0 立即 / 1-300 秒。 */
+        final int jumpRefreeze;
         /** 保留桌面图标（转暂停）：划卡/锁屏冻结用 suspend 而不是 disable。 */
         final boolean suspend;
         /** 用户标记隐藏的实例键：划卡/锁屏遇到它们改走隐藏，不再冻结。 */
@@ -79,7 +85,8 @@ public final class JinHookConfig {
         Snapshot(boolean enabled, boolean lockEnabled, int lockDelaySeconds,
                  Set<String> packages, Map<String, Set<String>> tags,
                  Map<String, String> labels, Set<String> selected, Set<String> lockSelected,
-                 boolean noLaunchBg, boolean silentOpen, boolean linkThaw, boolean suspend,
+                 boolean noLaunchBg, boolean silentOpen, boolean linkThaw, int linkRefreeze,
+                 boolean jumpThaw, int jumpRefreeze, boolean suspend,
                  Set<String> hiddenIntent, java.util.Map<String, String> freezeStyle,
                  boolean bgEnabled, int bgDelaySeconds,
                  Set<String> bgSelected, Set<String> tombSelected, Set<String> tombExempt,
@@ -96,6 +103,9 @@ public final class JinHookConfig {
             this.noLaunchBg = noLaunchBg;
             this.silentOpen = silentOpen;
             this.linkThaw = linkThaw;
+            this.linkRefreeze = linkRefreeze;
+            this.jumpThaw = jumpThaw;
+            this.jumpRefreeze = jumpRefreeze;
             this.suspend = suspend;
             this.hiddenIntent = hiddenIntent;
             this.freezeStyle = freezeStyle;
@@ -141,6 +151,11 @@ public final class JinHookConfig {
     }
 
     /** 从实例键取用户号：没有 @ 视为主用户 0。 */
+    /** 回冻延时钳制：-1 不回冻 / 0 立即 / 1-300 秒（未知负值按不回冻）。 */
+    private static int clampRefreeze(int value) {
+        return value < 0 ? -1 : Math.min(300, value);
+    }
+
     static int userIdOf(String key) {
         int at = key.lastIndexOf('@');
         if (at <= 0) {
@@ -473,6 +488,9 @@ public final class JinHookConfig {
         boolean noLaunchBg = root.optBoolean("no_launch_bg", false);
         boolean silentOpen = root.optBoolean("silent_open", false);
         boolean linkThaw = root.optBoolean("link_thaw", false);
+        int linkRefreeze = clampRefreeze(root.optInt("link_refreeze", -1));
+        boolean jumpThaw = root.optBoolean("jump_thaw", false);
+        int jumpRefreeze = clampRefreeze(root.optInt("jump_refreeze", 120));
         boolean suspend = root.optBoolean("suspend", false);
         boolean bgEnabled = root.optBoolean("bg_enabled", false);
         int bgDelaySeconds = Math.max(0, Math.min(300, root.optInt("bg_delay", 0)));
@@ -506,7 +524,8 @@ public final class JinHookConfig {
         return new Snapshot(enabled, lockEnabled, lockDelaySeconds,
                 Collections.unmodifiableSet(packages),
                 Collections.unmodifiableMap(tags), Collections.unmodifiableMap(labels),
-                selected, lockSelected, noLaunchBg, silentOpen, linkThaw, suspend,
+                selected, lockSelected, noLaunchBg, silentOpen, linkThaw, linkRefreeze,
+                jumpThaw, jumpRefreeze, suspend,
                 Collections.unmodifiableSet(hiddenIntent),
                 Collections.unmodifiableMap(freezeStyle),
                 bgEnabled, bgDelaySeconds, bgSelected, tombSelected, tombExempt, tombSystem,
@@ -532,6 +551,24 @@ public final class JinHookConfig {
     public static boolean linkThawEnabled() {
         Snapshot snap = snapshot();
         return snap != null && snap.linkThaw;
+    }
+
+    /** 网页免解链启动后的回冻延时：-1 不回冻 / 0 立即 / 1-300 秒。 */
+    public static int linkRefreezeSeconds() {
+        Snapshot snap = snapshot();
+        return snap == null ? -1 : snap.linkRefreeze;
+    }
+
+    /** 无感跳转唤醒：应用间跳转拉起冻结应用时临时解冻。 */
+    public static boolean jumpThawEnabled() {
+        Snapshot snap = snapshot();
+        return snap != null && snap.jumpThaw;
+    }
+
+    /** 无感跳转唤醒的回冻延时：-1 不回冻 / 0 立即 / 1-300 秒。 */
+    public static int jumpRefreezeSeconds() {
+        Snapshot snap = snapshot();
+        return snap == null ? 120 : snap.jumpRefreeze;
     }
 
     /** 保留桌面图标（转暂停）：划卡/锁屏冻结用 suspend 而不是 disable。 */

@@ -53,6 +53,12 @@ public final class SwipeFreeze {
     public static final String KEY_SILENT_OPEN = "silent_open_enabled";
     /** 网页免解链启动：网页/链接等任意来源启动冻结应用时自动解冻放行（DoL 全局开关）。 */
     public static final String KEY_LINK_THAW = "link_thaw_enabled";
+    /** 网页免解链启动后的自动回冻延时秒数：-1 = 不回冻（默认），0 = 立即，1-300 = 秒。 */
+    public static final String KEY_LINK_REFREEZE = "link_refreeze_seconds";
+    /** 无感跳转唤醒：应用间 Activity 跳转（如购物拉起支付）自动临时解冻目标，退后台自动回冻。 */
+    public static final String KEY_JUMP_THAW = "jump_thaw_enabled";
+    /** 无感跳转唤醒的回冻延时秒数：-1 = 不回冻，0 = 立即，1-300 = 秒（默认 120）。 */
+    public static final String KEY_JUMP_REFREEZE = "jump_refreeze_seconds";
     /** 冻结方式：保留桌面图标（转暂停）。划卡/锁屏也必须跟着用 suspend，否则直接停用会让图标消失。 */
     public static final String KEY_KEEP_ICON = "keep_launcher_icon";
     /** 在桌面显示：关闭后冻结中的列表应用从桌面查询里滤掉（LSPosed hook 桌面）。 */
@@ -70,6 +76,10 @@ public final class SwipeFreeze {
     public static final int LOCK_DELAY_MAX = 300;
     /** 默认「立即冻结」 */
     public static final int LOCK_DELAY_DEFAULT = 0;
+    /** 回冻延时：-1 = 不回冻（滑块最右档），0 = 立即，1-300 = 秒。 */
+    public static final int REFREEZE_NEVER = -1;
+    public static final int JUMP_REFREEZE_DEFAULT = REFREEZE_NEVER;
+    public static final int LINK_REFREEZE_DEFAULT = REFREEZE_NEVER;
     /** 设置页探测 LSPosed 模块是否在线：发 ping，模块在 system_server 回 pong */
     public static final String ACTION_STATUS_PING = "com.jin.freeze.action.STATUS_PING";
     public static final String ACTION_STATUS_PONG = "com.jin.freeze.action.STATUS_PONG";
@@ -236,6 +246,9 @@ public final class SwipeFreeze {
             if (linkThawEnabled(context)) {
                 backup.put(KEY_LINK_THAW, true);
             }
+            if (jumpThawEnabled(context)) {
+                backup.put(KEY_JUMP_THAW, true);
+            }
             if (noLaunchBg(context)) {
                 backup.put(KEY_NO_LAUNCH_BG, true);
             }
@@ -262,6 +275,7 @@ public final class SwipeFreeze {
                 .putBoolean(KEY_LAUNCHER_SHOW, false)
                 .putBoolean(KEY_SILENT_OPEN, false)
                 .putBoolean(KEY_LINK_THAW, false)
+                .putBoolean(KEY_JUMP_THAW, false)
                 .putBoolean(KEY_NO_LAUNCH_BG, false)
                 .apply();
         ShizukuLite.setEnabled(context, false);
@@ -301,6 +315,9 @@ public final class SwipeFreeze {
             if (backup.has(KEY_LINK_THAW)) {
                 ed.putBoolean(KEY_LINK_THAW, backup.getBoolean(KEY_LINK_THAW));
             }
+            if (backup.has(KEY_JUMP_THAW)) {
+                ed.putBoolean(KEY_JUMP_THAW, backup.getBoolean(KEY_JUMP_THAW));
+            }
             if (backup.has(KEY_NO_LAUNCH_BG)) {
                 ed.putBoolean(KEY_NO_LAUNCH_BG, backup.getBoolean(KEY_NO_LAUNCH_BG));
             }
@@ -331,6 +348,38 @@ public final class SwipeFreeze {
 
     public static void setLinkThawEnabled(Context context, boolean on) {
         prefs(context).edit().putBoolean(KEY_LINK_THAW, on).apply();
+    }
+
+    /** 回冻延时钳制：-1 不回冻 / 0 立即 / 1-300 秒。 */
+    private static int clampRefreeze(int value) {
+        return value < 0 ? REFREEZE_NEVER : Math.min(LOCK_DELAY_MAX, value);
+    }
+
+    /** 网页免解链启动后的回冻延时：-1=不回冻（默认），0=立即，1-300=秒。 */
+    public static int linkRefreezeSeconds(Context context) {
+        return clampRefreeze(prefs(context).getInt(KEY_LINK_REFREEZE, LINK_REFREEZE_DEFAULT));
+    }
+
+    public static void setLinkRefreezeSeconds(Context context, int seconds) {
+        prefs(context).edit().putInt(KEY_LINK_REFREEZE, clampRefreeze(seconds)).apply();
+    }
+
+    /** 无感跳转唤醒：默认关。应用间跳转拉起冻结应用时临时解冻，退后台自动回冻。 */
+    public static boolean jumpThawEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_JUMP_THAW, false);
+    }
+
+    public static void setJumpThawEnabled(Context context, boolean on) {
+        prefs(context).edit().putBoolean(KEY_JUMP_THAW, on).apply();
+    }
+
+    /** 无感跳转唤醒的回冻延时：-1=不回冻，0=立即，1-300=秒（默认 120）。 */
+    public static int jumpRefreezeSeconds(Context context) {
+        return clampRefreeze(prefs(context).getInt(KEY_JUMP_REFREEZE, JUMP_REFREEZE_DEFAULT));
+    }
+
+    public static void setJumpRefreezeSeconds(Context context, int seconds) {
+        prefs(context).edit().putInt(KEY_JUMP_REFREEZE, clampRefreeze(seconds)).apply();
     }
 
     /** 保留桌面图标（转暂停）：划卡/锁屏冻结也要走 suspend，与列表的冻结方式保持一致。 */
@@ -602,6 +651,11 @@ public final class SwipeFreeze {
             root.put("silent_open", silentOpenEnabled(context));
             // 网页免解链启动：任意来源启动冻结应用先解冻再放行（DoL 全局开关）
             root.put("link_thaw", linkThawEnabled(context));
+            // 网页免解链启动后的自动回冻延时：-1=不回冻 / 0=立即 / 1-300=秒
+            root.put("link_refreeze", linkRefreezeSeconds(context));
+            // 无感跳转唤醒：应用间跳转拉起冻结应用时临时解冻，退后台自动回冻
+            root.put("jump_thaw", jumpThawEnabled(context));
+            root.put("jump_refreeze", jumpRefreezeSeconds(context));
             // 保留桌面图标（转暂停）：划卡/锁屏冻结也必须用 suspend，不能 disable
             root.put("suspend", keepLauncherIcon(context));
             // 即停Lite：未冻结应用按该方式做进程级冻结（保留进程），空 = 不启用

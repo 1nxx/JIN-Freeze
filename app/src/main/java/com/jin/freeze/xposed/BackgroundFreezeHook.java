@@ -26,11 +26,14 @@ import java.util.Set;
  * - 到点时再确认「还在后台 + 仍在名单 + 标签命中」才真正暂停。
  *
  * 冻结一律 suspend（暂停）+ force-stop；再次点开由 DoL 的活体解冻放行。
- * 全程跑在独立线程；诊断写 /data/system/jin_bg.log（system:system 644）。
+ * 全程跑在独立线程。诊断流水（/data/system/jin_bg.log）仅 DEBUG_LOG=true 时写，
+ * 正式版关闭，不在系统目录留调试痕迹。
  */
 final class BackgroundFreezeHook {
 
     private static final String TAG = "JinBgFreeze";
+    /** 诊断流水开关：正式版 false，不写 /data/system/jin_bg.log。排查时临时改 true 重新编译。 */
+    private static final boolean DEBUG_LOG = false;
     private static final String LOG_PATH = "/data/system/jin_bg.log";
     private static final int MAX_PENDING = 64;
     private static final int LOG_MAX_BYTES = 32 * 1024;
@@ -54,6 +57,12 @@ final class BackgroundFreezeHook {
 
     /** 栈变化去抖间隔：一串栈事件只触发一次栈顶反射读取。 */
     private static final long TOP_DEBOUNCE_MS = 150L;
+    /** 到点时栈顶真值读不到的重查间隔与上限：最多再等 20 秒，绝不把「读不到」当成「已退后台」。 */
+    private static final long TOP_RETRY_MS = 1000L;
+    private static final int MAX_TOP_RETRY = 20;
+    /** 双方都「立即」且唤醒侧托管中：回后台定时延后重查，等唤醒侧处理完再补执行。 */
+    private static final long YIELD_RETRY_MS = 1000L;
+    private static final int MAX_YIELD_RETRY = 30;
     /** 去抖用的固定 Runnable，避免每次栈变化都新建。 */
     private static final Runnable EVALUATE_TOP = () -> {
         try {
@@ -298,6 +307,18 @@ final class BackgroundFreezeHook {
             return;
         }
         String key = keyOf(pkg, user);
+        // 解冻重建 task 会误触发 onTaskRemoved / onTaskRemovalStarted，被当成「用户划掉
+        // 任务」。回后台定时开启时这条旁路绕过 bgDelay / 让位 / 托管，直接
+        // setSuspended + forceStop，把刚被无感唤醒解冻、刚进前台的实例当场打回冻结态
+        // （实机 21 次「划掉立即暂停 com.eg.android.AlipayGphone」= 拉不起支付宝根因）。
+        // 两道闸：栈顶真值就是该实例，或仍处于唤醒托管窗口内 → 跳过这次误判，
+        // 回冻仍由 RefreezeScheduler 单一负责；不改让位逻辑、不动其它冻结通道。
+        // 放在冻结相关状态改动之前：跳过时 PENDING / FOREGROUND / LAST_FROZEN 全不动
+        // （入口的 TASK_PKGS.remove 只清任务号记录，与冻结无关，保持原样）。
+        if (key.equals(currentTopKey()) || RefreezeScheduler.isGuarded(pkg, user)) {
+            log("划掉跳过（前台/唤醒托管中） " + key);
+            return;
+        }
         cancelPending(key);
         FOREGROUND.remove(key);
         boolean tomb = JinHookConfig.tombEnabled() && JinHookConfig.tombTarget(pkg, user);
@@ -359,8 +380,42 @@ final class BackgroundFreezeHook {
         }
     }
 
+    /** 等唤醒侧托管结束后补执行回后台定时；最多等 30 秒，超时也照常执行一次。 */
+    private static void scheduleAfterWake(String key, String pkg, int userId, int attempt) {
+        Handler handler = worker;
+        if (handler == null) {
+            return;
+        }
+        if (attempt >= MAX_YIELD_RETRY || !RefreezeScheduler.shouldYield(pkg, userId)) {
+            log("唤醒侧处理完，补执行回后台定时 " + key);
+            markBackground(key, pkg, userId, true);
+            return;
+        }
+        handler.postDelayed(() -> {
+            try {
+                scheduleAfterWake(key, pkg, userId, attempt + 1);
+            } catch (Throwable t) {
+                log("让位恢复异常 " + key + "：" + t);
+            }
+        }, YIELD_RETRY_MS);
+    }
+
     /** 实例退到后台：按设定秒数排队定时冻结；同一实例只排一个。 */
     private static void markBackground(String key, String pkg, int userId) {
+        markBackground(key, pkg, userId, false);
+    }
+
+    /**
+     * 用户指定口径：回后台定时与无感唤醒 / 网页免解都设为「立即」时，先让唤醒侧
+     * 处理完（解冻→使用→回冻），回后台定时只延后、不丢弃，等托管结束再补执行。
+     * 不都是立即、或该实例未被唤醒，回后台定时照常优先。
+     */
+    private static void markBackground(String key, String pkg, int userId, boolean afterWake) {
+        if (!afterWake && pkg != null && RefreezeScheduler.shouldYield(pkg, userId)) {
+            log("让位（双方立即，等唤醒侧处理完） " + key);
+            scheduleAfterWake(key, pkg, userId, 0);
+            return;
+        }
         FOREGROUND.remove(key);
         Handler handler = worker;
         if (handler == null || pkg == null) {
@@ -377,19 +432,38 @@ final class BackgroundFreezeHook {
         }
         // 即停Lite 到后台立即处理；后台定时冻结按用户设定的延时
         final int delay = tomb ? 0 : JinHookConfig.bgDelaySeconds();
-        final Runnable task = () -> {
+        // 真值复核带重试：读不到栈顶真值时不再当成「已退后台」直接冻，
+        // 而是延后重查（上限 20 次 × 1s），避免过渡动画 / 冷启动期间抢跑。
+        final long[] retryState = new long[]{0L};
+        final int[] yieldCount = new int[]{0};
+        final Runnable[] holder = new Runnable[1];
+        holder[0] = () -> {
             PENDING.remove(key);
             try {
-                // 用系统真值复核是否真的还在前台：FOREGROUND 集合会被过渡动画里的
-                // 假前台事件污染，只信集合会漏冻。真值读不到时才退回集合判断。
+                // 双方都「立即」且唤醒侧仍托管：到点也让位，延后重查，
+                // 等唤醒侧处理完再补执行，不直接丢弃这次回后台定时。
+                if (pkg != null && yieldCount[0] < MAX_YIELD_RETRY
+                        && RefreezeScheduler.shouldYield(pkg, userId)) {
+                    yieldCount[0]++;
+                    log("到点让位（等唤醒侧处理完） " + key + " #" + yieldCount[0]);
+                    PENDING.put(key, holder[0]);
+                    handler.postDelayed(holder[0], YIELD_RETRY_MS);
+                    return;
+                }
                 String top = currentTopKey();
-                if (top != null) {
-                    if (top.equals(key)) {
-                        log("到点跳过（仍在前台） " + key);
-                        return;
+                if (top == null) {
+                    if (retryState[0] < MAX_TOP_RETRY) {
+                        retryState[0]++;
+                        log("到点真值不可得，延后重查 " + key + " #" + retryState[0]);
+                        PENDING.put(key, holder[0]);
+                        handler.postDelayed(holder[0], TOP_RETRY_MS);
+                    } else {
+                        log("到点真值持续不可得，放弃本次 " + key);
                     }
-                } else if (FOREGROUND.contains(key)) {
-                    log("到点跳过（已回前台） " + key);
+                    return;
+                }
+                if (top.equals(key)) {
+                    log("到点跳过（仍在前台） " + key);
                     return;
                 }
                 boolean nowTomb = JinHookConfig.tombEnabled()
@@ -418,6 +492,7 @@ final class BackgroundFreezeHook {
                 log("执行失败 " + key + "：" + t);
             }
         };
+        final Runnable task = holder[0];
         PENDING.put(key, task);
         // 额外等 600ms 让窗口切换动画走完，避免把「正在退场」的界面误判成还可见
         long wait = delay * 1000L + 600L;
@@ -595,8 +670,11 @@ final class BackgroundFreezeHook {
         });
     }
 
-    /** 诊断日志：/data/system/jin_bg.log，超过 32KB 丢掉前半段。 */
+    /** 诊断日志：/data/system/jin_bg.log，超过 32KB 丢掉前半段。正式版 DEBUG_LOG=false 时直接返回。 */
     private static void log(String line) {
+        if (!DEBUG_LOG) {
+            return;
+        }
         try {
             File file = new File(LOG_PATH);
             if (file.length() > LOG_MAX_BYTES) {

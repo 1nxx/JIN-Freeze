@@ -12,18 +12,21 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 冻结/解冻探测（只记日志，不改任何行为）。
+ * 冻结/解冻监听（正式版只做解冻统计，不落调试日志）。
  *
  * 挂三处：
  *  - com.android.server.am.Freezer 的 freeze/thaw 相关方法
  *  - com.miui.server.greeze.GreezeManagerStub 的方法（并打印 mGreezeManagerService 的真实类）
  *  - android.os.Process.setProcessFrozen(int,int,boolean)
  *
- * 每次调用记录：时间、方法、入参（pid/uid/reason）、返回值、耗时、调用栈（12 帧）。
- * 日志：/data/system/jin_freeze_probe.log（root 可读，超过 2MB 自动重开）
+ * GreezeManagerService#thaw 的回调喂给 ThawStats，作为「系统解冻次数」的唯一数据源。
+ * DEBUG_LOG=true 时额外把每次调用（入参/返回值/耗时/调用栈）写到
+ * /data/system/jin_freeze_probe.log 供排查；正式版关闭，不在系统目录留调试痕迹。
  */
 final class FreezeProbe {
 
+    /** 调试流水开关：正式版 false，不写 /data/system/jin_freeze_probe.log。排查时临时改 true 重新编译。 */
+    private static final boolean DEBUG_LOG = false;
     static final String PATH = "/data/system/jin_freeze_probe.log";
     private static final long MAX_BYTES = 8L * 1024 * 1024;
     private static final int MAX_PER_METHOD = 400;
@@ -41,7 +44,9 @@ final class FreezeProbe {
             return;
         }
         installed = true;
-        header(cl, kit);
+        if (DEBUG_LOG) {
+            header(cl, kit);
+        }
         // AOSP 末端入口
         hookClass(cl, kit, "com.android.server.am.Freezer",
                 new String[]{"freeze", "thaw", "unfreeze"}, true);
@@ -63,20 +68,22 @@ final class FreezeProbe {
                 new String[]{"freeze", "thaw"}, false);
         hookClass(cl, kit, "com.android.server.am.ActivityManagerService",
                 new String[]{"setProcessFrozen", "freezeProcess", "unfreezeProcess"}, false);
-        kit.log("FreezeProbe 日志: " + PATH);
-        // system_server 启动早期 /data 可能还没解密，补写一次文件头
-        Thread late = new Thread(() -> {
-            try {
-                Thread.sleep(20000L);
-            } catch (InterruptedException ignored) {
-                return;
-            }
-            write("==== boot 标记 " + readSmall("/proc/sys/kernel/random/boot_id")
-                    + " pam=" + prop("persist.sys.powmillet.enable")
-                    + " millet=" + prop("sys.millet.monitor") + " ====\n");
-        }, "jin-probe-late");
-        late.setDaemon(true);
-        late.start();
+        if (DEBUG_LOG) {
+            kit.log("FreezeProbe 日志: " + PATH);
+            // system_server 启动早期 /data 可能还没解密，补写一次文件头
+            Thread late = new Thread(() -> {
+                try {
+                    Thread.sleep(20000L);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+                write("==== boot 标记 " + readSmall("/proc/sys/kernel/random/boot_id")
+                        + " pam=" + prop("persist.sys.powmillet.enable")
+                        + " millet=" + prop("sys.millet.monitor") + " ====\n");
+            }, "jin-probe-late");
+            late.setDaemon(true);
+            late.start();
+        }
     }
 
     private static void header(ClassLoader cl, HookKit kit) {
@@ -138,7 +145,7 @@ final class FreezeProbe {
                         } catch (Throwable ignored) {
                         }
                     }
-                    if (!allow(sig)) {
+                    if (!DEBUG_LOG || !allow(sig)) {
                         return proceed.run();
                     }
                     String head = "CALL " + sig + " thread=" + Thread.currentThread().getName()
@@ -192,7 +199,7 @@ final class FreezeProbe {
                 if (uid < 10000) {
                     return proceed.run();
                 }
-                if (!allow(sig)) {
+                if (!DEBUG_LOG || !allow(sig)) {
                     return proceed.run();
                 }
                 String head = "CALL " + sig + " thread=" + Thread.currentThread().getName()
@@ -351,6 +358,9 @@ final class FreezeProbe {
     }
 
     static void write(String text) {
+        if (!DEBUG_LOG) {
+            return;
+        }
         synchronized (LOCK) {
             try {
                 File file = new File(PATH);

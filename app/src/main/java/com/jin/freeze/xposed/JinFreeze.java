@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -424,9 +425,15 @@ final class JinFreeze {
         }
     }
 
-    /** 异步版 unfreezeNow：ActivityStarter 主线程只清标记，真正解暂停放后台线程执行。 */
-    static void unfreezeNowAsync(String pkg, int userId) {
-        EXECUTOR.execute(() -> unfreezeNow(pkg, userId));
+    /**
+     * 异步版 unfreezeNow：真正解暂停放后台线程执行，返回 Future 供调用方在放行前
+     * 短超时等待收尾（ActivityStarter 主线程不等 PMS 重活，只等后台任务结束）。
+     */
+    static java.util.concurrent.Future<?> unfreezeNowAsync(String pkg, int userId) {
+        return EXECUTOR.submit(() -> {
+            unfreezeNow(pkg, userId);
+            return null;
+        });
     }
 
     /** DoL 等待启用完成用：直读 IPackageManager 的组件启用状态。 */
@@ -451,17 +458,85 @@ final class JinFreeze {
      * 不经过 binder 的调用方校验，也就不受「只能由 suspendingPackage 撤销」的限制。
      * 只在 system_server 进程里可用，拿不到就返回 false 让调用方走 binder。
      */
-    private static boolean unfreezeViaInternal(String pkg, int userId) {
+    /**
+     * 拿 system_server 里的 PackageManagerInternal。不同 ROM 类名不同：
+     * AOSP 为 android.content.pm.PackageManagerInternal，HyperOS / MIUI 可能挪到
+     * com.android.server.pm.PackageManagerInternal；都不在时直接遍历 LocalServices
+     * 注册表按类名 / 按 setPackagesSuspended 方法反查，避免硬编码类名让整条通道失效。
+     * DoLHook.homePackage() 也复用这里。
+     */
+    static Object packageManagerInternal() {
         try {
             Class<?> localServices = Class.forName("com.android.server.LocalServices");
-            Class<?> pmi = Class.forName("android.content.pm.PackageManagerInternal");
-            Object service = localServices.getMethod("getService", Class.class).invoke(null, pmi);
+            Method getService = localServices.getMethod("getService", Class.class);
+            for (String name : new String[]{
+                    "android.content.pm.PackageManagerInternal",
+                    "com.android.server.pm.PackageManagerInternal"}) {
+                try {
+                    Class<?> c = Class.forName(name);
+                    Object s = getService.invoke(null, c);
+                    if (s != null) {
+                        return s;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            // 遍历 LocalServices 已注册服务表（字段名随版本变化，多个候选）
+            Object table = null;
+            for (String field : new String[]{"sLocalServiceObjects", "mServices", "sServices"}) {
+                try {
+                    Field f = localServices.getDeclaredField(field);
+                    f.setAccessible(true);
+                    Object v = f.get(null);
+                    if (v instanceof java.util.Map) {
+                        table = v;
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (table instanceof java.util.Map) {
+                java.util.Map<?, ?> map = (java.util.Map<?, ?>) table;
+                // 先按类名匹配
+                for (java.util.Map.Entry<?, ?> e : map.entrySet()) {
+                    Object k = e.getKey();
+                    if (k instanceof Class
+                            && ((Class<?>) k).getName().endsWith("PackageManagerInternal")
+                            && e.getValue() != null) {
+                        return e.getValue();
+                    }
+                }
+                // 再按方法名反查（实现类名可能被改写）
+                for (Object v : map.values()) {
+                    if (v != null && hasSetPackagesSuspended(v.getClass())) {
+                        return v;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("JinSwipeFreeze", "PackageManagerInternal 查找失败: " + t);
+        }
+        return null;
+    }
+
+    private static boolean hasSetPackagesSuspended(Class<?> c) {
+        for (Method m : c.getMethods()) {
+            if (m.getName().startsWith("setPackagesSuspended") && m.getParameterCount() >= 4) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean unfreezeViaInternal(String pkg, int userId) {
+        try {
+            Object service = packageManagerInternal();
             if (service == null) {
                 return false;
             }
             Method target = null;
             for (Method m : service.getClass().getMethods()) {
-                if ("setPackagesSuspended".equals(m.getName())
+                if (m.getName().startsWith("setPackagesSuspended")
                         && m.getParameterTypes().length >= 4) {
                     target = m;
                     break;
