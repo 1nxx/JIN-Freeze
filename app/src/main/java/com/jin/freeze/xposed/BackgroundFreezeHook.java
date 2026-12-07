@@ -321,11 +321,27 @@ final class BackgroundFreezeHook {
         }
     }
 
-    /** 实例进入前台：清掉还没到点的冻结，并把即停Lite 冻住的进程解冻。 */
+    /**
+     * 实例进入前台：清掉还没到点的冻结，并把即停Lite 冻住的进程解冻。
+     *
+     * 必须先用系统真值复核：任务栈回调在过渡动画、多窗口、桌面重排时会报「已经退到后台的
+     * 应用又回到前台」，一旦采信就会同时做两件错事——取消刚排队的后台冻结（表现为
+     * 「完全没冻」），以及把刚即停的进程解冻（表现为「即停时灵时不灵」）。
+     * 实测日志：10:31:03 排队 com.quark.browser，10:31:04 被误取消。
+     */
     private static void markForeground(String key) {
+        if (key == null) {
+            return;
+        }
         FOREGROUND.add(key);
+        String top = currentTopKey();
+        if (top != null && !top.equals(key)) {
+            // 事件与真值不符：不动 PENDING、不解冻，等下一次真事件
+            log("前台事件与真值不符，忽略 " + key + " top=" + top);
+            return;
+        }
         cancelPending(key);
-        if (key != null && JinHookConfig.tombEnabled()) {
+        if (JinHookConfig.tombEnabled()) {
             final String pkg = pkgOf(key);
             final int user = userOf(key);
             post(() -> ProcessFreezer.thaw(pkg, user));
@@ -364,7 +380,15 @@ final class BackgroundFreezeHook {
         final Runnable task = () -> {
             PENDING.remove(key);
             try {
-                if (FOREGROUND.contains(key)) {
+                // 用系统真值复核是否真的还在前台：FOREGROUND 集合会被过渡动画里的
+                // 假前台事件污染，只信集合会漏冻。真值读不到时才退回集合判断。
+                String top = currentTopKey();
+                if (top != null) {
+                    if (top.equals(key)) {
+                        log("到点跳过（仍在前台） " + key);
+                        return;
+                    }
+                } else if (FOREGROUND.contains(key)) {
                     log("到点跳过（已回前台） " + key);
                     return;
                 }

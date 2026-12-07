@@ -47,6 +47,8 @@ public final class JinHookConfig {
         final boolean noLaunchBg;
         /** 静默打开置灰图标：真正取消暂停后静默打开，回后台不再自动暂停。 */
         final boolean silentOpen;
+        /** 网页免解链启动：任意来源启动冻结应用先解冻再放行。 */
+        final boolean linkThaw;
         /** 保留桌面图标（转暂停）：划卡/锁屏冻结用 suspend 而不是 disable。 */
         final boolean suspend;
         /** 用户标记隐藏的实例键：划卡/锁屏遇到它们改走隐藏，不再冻结。 */
@@ -77,7 +79,7 @@ public final class JinHookConfig {
         Snapshot(boolean enabled, boolean lockEnabled, int lockDelaySeconds,
                  Set<String> packages, Map<String, Set<String>> tags,
                  Map<String, String> labels, Set<String> selected, Set<String> lockSelected,
-                 boolean noLaunchBg, boolean silentOpen, boolean suspend,
+                 boolean noLaunchBg, boolean silentOpen, boolean linkThaw, boolean suspend,
                  Set<String> hiddenIntent, java.util.Map<String, String> freezeStyle,
                  boolean bgEnabled, int bgDelaySeconds,
                  Set<String> bgSelected, Set<String> tombSelected, Set<String> tombExempt,
@@ -93,6 +95,7 @@ public final class JinHookConfig {
             this.lockSelected = lockSelected;
             this.noLaunchBg = noLaunchBg;
             this.silentOpen = silentOpen;
+            this.linkThaw = linkThaw;
             this.suspend = suspend;
             this.hiddenIntent = hiddenIntent;
             this.freezeStyle = freezeStyle;
@@ -469,6 +472,7 @@ public final class JinHookConfig {
         Set<String> tombSystem = readIds(root, "tomb_sys");
         boolean noLaunchBg = root.optBoolean("no_launch_bg", false);
         boolean silentOpen = root.optBoolean("silent_open", false);
+        boolean linkThaw = root.optBoolean("link_thaw", false);
         boolean suspend = root.optBoolean("suspend", false);
         boolean bgEnabled = root.optBoolean("bg_enabled", false);
         int bgDelaySeconds = Math.max(0, Math.min(300, root.optInt("bg_delay", 0)));
@@ -502,7 +506,7 @@ public final class JinHookConfig {
         return new Snapshot(enabled, lockEnabled, lockDelaySeconds,
                 Collections.unmodifiableSet(packages),
                 Collections.unmodifiableMap(tags), Collections.unmodifiableMap(labels),
-                selected, lockSelected, noLaunchBg, silentOpen, suspend,
+                selected, lockSelected, noLaunchBg, silentOpen, linkThaw, suspend,
                 Collections.unmodifiableSet(hiddenIntent),
                 Collections.unmodifiableMap(freezeStyle),
                 bgEnabled, bgDelaySeconds, bgSelected, tombSelected, tombExempt, tombSystem,
@@ -522,6 +526,12 @@ public final class JinHookConfig {
     public static boolean silentOpenEnabled() {
         Snapshot snap = snapshot();
         return snap != null && snap.silentOpen;
+    }
+
+    /** 网页免解链启动：任意来源启动冻结应用先解冻再放行（DoL 全局开关）。 */
+    public static boolean linkThawEnabled() {
+        Snapshot snap = snapshot();
+        return snap != null && snap.linkThaw;
     }
 
     /** 保留桌面图标（转暂停）：划卡/锁屏冻结用 suspend 而不是 disable。 */

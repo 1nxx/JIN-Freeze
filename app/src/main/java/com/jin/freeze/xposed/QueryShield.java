@@ -3,28 +3,57 @@ package com.jin.freeze.xposed;
 import android.content.Intent;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * PMS 查询层过滤（冻结管家 QueryPatch 同款手法，方向相反：滤掉而不是伪造启用）。
+ * PMS 查询层的双向改写：既能把冻结应用藏掉，也能把冻结应用「伪造回来」。
  *
  * 背景：凚已在 LauncherAppsService 层做了桌面查询过滤（LauncherHideHook），但 MIUI
- * 桌面的工作区数据库恢复 / 补图标流程不走 LauncherAppsService，直接查 PackageManager。
+ * 桌面的工作区恢复 / 补图标流程不走 LauncherAppsService，直接查 PackageManager。
  * 实测（2026-12-06）：头条 4 个已停用的换图标变体（ugIcon1/2、searchIcon1/2），
  * 重启后桌面照样把它们加回工作区（launcher4x7.db 新增 4 条），组件级翻转
  * （enable→disable）也触发不了清理，只有包级事件（suspend/unsuspend）会让桌面重扫。
  *
- * 手法：hook PackageManagerService（及 ComputerEngine）上返回 List / ParceledListSlice
- * 的 queryIntentActivities 系列查询；请求是桌面扫描意图（LAUNCHER / HOME category）
- * 时，结果里凚名单内已暂停的包整包剔除、多入口去重（与 LauncherApps 层同口径，
- * 复用 LauncherHideHook.filterManagedItems）。桌面从查询层面永远看不到被凚藏掉的
- * 入口：重启恢复、补图标、死条目清理三条路全部收敛到同一视图。
+ * 方向一（藏，2.10.44 语义）：hook PackageManagerService（及 ComputerEngine）上返回
+ * List / ParceledListSlice 的 queryIntentActivities 系列查询；请求是桌面扫描意图
+ * （LAUNCHER / HOME category）时，结果里凚名单内已暂停的包整包剔除、多入口去重
+ * （与 LauncherApps 层同口径，复用 LauncherHideHook.filterManagedItems）。
  *
- * 失败安全：过滤异常吞掉维持原结果；凚名单为空直接放行（绝大多数查询零开销）。
+ * 方向二（显，2.10.46）：凚冻结走 disable-user，包在 PMS 眼里是「已停用」，桌面
+ * 每包补图标 / 分享面板 / 打开方式 / 网页链接这几条通道都查不到入口，图标就永远
+ * 回不来。这一层按冻结管家 QueryPatch.patch() 的口径把它们伪造回来：
+ * 给这次查询的 flags 补 MATCH_DISABLED_COMPONENTS(0x200) 再查一次，
+ * 只挑「凚名单内 + 当前确实被停用」的条目，把 enabled / enabledSetting 改成可用、
+ * 清掉 label/icon 缓存，再按桌面口径去重成一个图标交回去。
+ *
+ * 三道闸（缺一不可，vc261/265/267 三次崩桌面就是闸没上全）：
+ * 1. 只处理「空结果」——系统本来就看得到入口时，任何改写都是纯风险；
+ * 2. 名单先行——先过凚名单（{@link LauncherHideHook#isManaged}），绝不探测第三方包；
+ * 3. userId 只认 UserHandle.myUserId()，不从查询参数里猜。
+ *
+ * 失败安全：任何一步出错都维持原结果；凚名单为空直接放行（绝大多数查询零开销）。
+ *
+ * 网页免解链启动配套（2.10.45）：系统 PMS 的 applyPostResolutionFilter 从 Android 9 起
+ * 会把已暂停的包从查询结果里整包剔除（非特权调用者不可见 suspended）——分享面板、
+ * 打开方式这类 chooser 因此看不到暂停冻结的应用（2026-12-07 用户实测）。
+ * 网页免解链启动打开时，把名单内被剔除的条目补回结果（桌面 LAUNCHER/HOME 查询除外，
+ * 保持本类方向一的语义）；用户点条目启动时由 DoLHook 清标记解冻放行。
  */
 final class QueryShield {
 
+    /** PackageManager.MATCH_DISABLED_COMPONENTS：让查询连「已停用组件」一起返回。 */
+    private static final int MATCH_DISABLED_COMPONENTS = 0x200;
+
+    /** 再查一次的防止重入标记（冻结管家 IN_PATCH 同款，防别的模块回环调用）。 */
+    private static final ThreadLocal<Boolean> RESTORING = new ThreadLocal<>();
+
     private static volatile boolean installed;
+
+    /** install 时留下的 kit，只为把「补了哪个包」写进诊断日志。 */
+    private static volatile HookKit kitRef;
 
     private QueryShield() {
     }
@@ -34,6 +63,7 @@ final class QueryShield {
             return;
         }
         installed = true;
+        kitRef = kit;
         int count = 0;
         // 冻结管家 QueryPatch 同款口径（handleLoadPackage 反汇编）：
         // 类 PackageManagerService$IPackageManagerImpl / PackageManagerService / ComputerEngine，
@@ -72,15 +102,13 @@ final class QueryShield {
                     kit.hook(method, (thisObj, args, proceed) -> {
                         Object result = proceed.run();
                         try {
-                            if (singleHook) {
-                                result = filterSingle(result, args);
-                            } else {
-                                filter(result, args);
-                            }
+                            return singleHook
+                                    ? onResolve(result, args)
+                                    : onQuery(result, args, method, proceed);
                         } catch (Throwable t) {
-                            // 过滤出错绝不影响桌面：维持原结果
+                            // 改写出错绝不影响桌面：维持原结果
+                            return result;
                         }
-                        return result;
                     });
                     count++;
                 } catch (Throwable t) {
@@ -89,10 +117,447 @@ final class QueryShield {
             }
         }
         kit.log("QueryShield PMS hook: " + count);
+        installShareRestore(classLoader, kit);
     }
 
-    /** 桌面扫描意图 + 返回列表里做名单过滤。 */
-    private static void filter(Object result, Object[] args) throws Throwable {
+    private static volatile boolean shareRestoreInstalled;
+
+    /** 网页免解链启动：applyPostResolutionFilter 剔除恢复（分享面板/打开方式可见暂停应用）。 */
+    private static void installShareRestore(ClassLoader classLoader, HookKit kit) {
+        if (shareRestoreInstalled) {
+            return;
+        }
+        shareRestoreInstalled = true;
+        int count = 0;
+        for (String name : new String[]{
+                "com.android.server.pm.PackageManagerService",
+                "com.android.server.pm.ComputerEngine"}) {
+            Class<?> clazz;
+            try {
+                clazz = Class.forName(name, false, classLoader);
+            } catch (Throwable t) {
+                continue;
+            }
+            for (Method method : clazz.getDeclaredMethods()) {
+                if (!"applyPostResolutionFilter".equals(method.getName())
+                        || !List.class.isAssignableFrom(method.getReturnType())) {
+                    continue;
+                }
+                try {
+                    kit.hook(method, (thisObj, args, proceed) -> {
+                        Object result = proceed.run();
+                        try {
+                            return restore(result, args);
+                        } catch (Throwable t) {
+                            // 恢复出错维持原结果
+                            return result;
+                        }
+                    });
+                    count++;
+                } catch (Throwable t) {
+                    kit.log("QueryShield hook " + name + ".applyPostResolutionFilter 失败: " + t);
+                }
+            }
+        }
+        kit.log("QueryShield share-restore hook: " + count);
+    }
+
+    /**
+     * 把 applyPostResolutionFilter 剔掉的名单内条目补回结果。
+     * 输入列表（args[0]）是剔除前的完整 ResolveInfo 集合，被剔除的正是已暂停的
+     * 名单应用；按包名比对后逐个补回，顺序保持在结果尾部。
+     */
+    private static Object restore(Object result, Object[] args) throws Throwable {
+        if (!(result instanceof List) || args == null || args.length == 0
+                || !(args[0] instanceof List)) {
+            return result;
+        }
+        if (!JinHookConfig.linkThawEnabled()) {
+            return result;
+        }
+        JinHookConfig.Snapshot snap = JinHookConfig.snapshot();
+        if (snap == null || snap.packages.isEmpty()) {
+            return result;
+        }
+        // 桌面扫描意图不恢复：QueryShield 的隐藏语义不变
+        Intent intent = firstIntent(args);
+        if (intent != null && (intent.hasCategory("android.intent.category.LAUNCHER")
+                || intent.hasCategory("android.intent.category.HOME"))) {
+            return result;
+        }
+        List<?> out = (List<?>) result;
+        List<?> in = (List<?>) args[0];
+        // applyPostResolutionFilter 参数里有两个 int（filterCallingUid 与 userId），
+        // argsUserId 会拿到第一个；这里取最后一个 Integer（userId 位于 uid 之后）
+        int userId = -1;
+        for (Object a2 : args) {
+            if (a2 instanceof Integer) {
+                userId = (Integer) a2;
+            }
+        }
+        ArrayList<Object> merged = new ArrayList<>(out);
+        boolean changed = false;
+        for (Object item : in) {
+            if (merged.contains(item)) {
+                continue;
+            }
+            String pkg = LauncherHideHook.itemPkg(item);
+            if (pkg == null || !LauncherHideHook.isManaged(pkg, userId)) {
+                continue;
+            }
+            merged.add(item);
+            changed = true;
+        }
+        return changed ? merged : result;
+    }
+
+    /** 一次列表查询的完整处理：先按方向一藏，再按方向二显（两者由开关互斥）。 */
+    private static Object onQuery(Object result, Object[] args, Method method,
+                                 HookKit.Proceed proceed) {
+        filter(result, args);
+        return restoreDisabled(result, args, method, proceed);
+    }
+
+    /**
+     * 方向二：冻结管家 QueryPatch.patch() 的 isQuery 分支。
+     *
+     * 结果为空 → 说明调用方这次什么都没查到（冻结应用的条目被 PMS 当停用剔除干净），
+     * 于是补上 MATCH_DISABLED_COMPONENTS 重查一遍，只把「凚名单内 + 真被停用」的条目
+     * 伪造启用态后回填。桌面多入口按默认启动 Activity 去重成一个图标。
+     */
+    private static Object restoreDisabled(Object result, Object[] args, Method method,
+                                         HookKit.Proceed proceed) {
+        if (Boolean.TRUE.equals(RESTORING.get())) {
+            return result;
+        }
+        // 闸一：只处理空结果。冻结管家 $2.afterHookedMethod 的 isEmpty 判断就是这道闸；
+        // vc267 丢了它，于是普通查询也被整表重建，143 个正常包被当成冻结包，桌面当场崩。
+        if (!isEmptyResult(result)) {
+            return result;
+        }
+        Intent intent = firstIntent(args);
+        boolean launcherScan = isLauncherScan(intent);
+        // 桌面图标走「在桌面显示」开关；分享面板 / 打开方式 / 网页链接走「网页免解链启动」开关
+        if (launcherScan) {
+            if (!JinHookConfig.launcherShowEnabled()) {
+                return result;
+            }
+        } else if (!JinHookConfig.linkThawEnabled()) {
+            return result;
+        }
+        JinHookConfig.Snapshot snap = JinHookConfig.snapshot();
+        if (snap == null || snap.packages.isEmpty()) {
+            return result;
+        }
+        Object[] patched = args == null ? null : args.clone();
+        if (patched == null || orDisabledFlag(method.getParameterTypes(), patched) < 0) {
+            return result;
+        }
+        Object second;
+        try {
+            RESTORING.set(Boolean.TRUE);
+            second = proceed.run(patched);
+        } catch (Throwable t) {
+            // 补 flag 的重查失败就当没发生过，桌面照旧
+            return result;
+        } finally {
+            RESTORING.remove();
+        }
+        List<?> items = sliceOf(second);
+        if (items == null || items.isEmpty()) {
+            return result;
+        }
+        // 闸二：名单先行。闸三：userId 只认当前用户。
+        int userId = currentUserId();
+        LinkedHashMap<String, ArrayList<Object>> groups = new LinkedHashMap<>();
+        for (Object item : items) {
+            String pkg = itemPackage(item);
+            if (pkg == null || !LauncherHideHook.isManaged(pkg, userId)) {
+                continue;
+            }
+            if (!isDisabledByUser(pkg, userId)) {
+                continue;
+            }
+            ArrayList<Object> group = groups.get(pkg);
+            if (group == null) {
+                group = new ArrayList<>(1);
+                groups.put(pkg, group);
+            }
+            group.add(item);
+        }
+        if (groups.isEmpty()) {
+            return result;
+        }
+        ArrayList<Object> rebuilt = new ArrayList<>();
+        for (Map.Entry<String, ArrayList<Object>> entry : groups.entrySet()) {
+            String pkg = entry.getKey();
+            ArrayList<Object> group = entry.getValue();
+            if (!launcherScan || group.size() == 1) {
+                // 分享面板 / 打开方式：能给的入口全给；桌面只有一个入口也直接给
+                for (Object item : group) {
+                    fakeEnabled(item);
+                    rebuilt.add(item);
+                }
+            } else {
+                // 桌面多入口（头条声明了 5 个 LAUNCHER Activity）：只留默认启动一个图标，
+                // 与 LauncherHideHook 的去重口径一致，否则桌面会一次画出一排同款图标。
+                Object pick = pickLauncherEntry(pkg, userId, group);
+                fakeEnabled(pick);
+                rebuilt.add(pick);
+            }
+            HookKit kit = kitRef;
+            if (kit != null) {
+                kit.log("QueryShield restore pkg=" + pkg + " n=" + group.size()
+                        + " launcher=" + launcherScan + " method=" + method.getName());
+            }
+        }
+        Object wrapped = wrapLike(result, rebuilt);
+        // 包不回原类型（比如 ParceledListSlice 造不出来）就整单放弃：宁可不显示，
+        // 也不能把 List 塞给等 ParceledListSlice 的调用方（那是直接崩）
+        return wrapped == null ? result : wrapped;
+    }
+
+    /**
+     * resolveIntent 系（单个 ResolveInfo）：冻结管家 patch() 的非 isQuery 分支同口径——
+     * 系统真把这个入口解析出来了，只是带着 enabled=false，桌面就当成它不存在；
+     * 把启用态伪造掉，调用方照常接受。
+     */
+    private static Object onResolve(Object result, Object[] args) {
+        if (result == null) {
+            return null;
+        }
+        String pkg = itemPackage(result);
+        if (pkg == null) {
+            return result;
+        }
+        int userId = currentUserId();
+        if (!LauncherHideHook.isManaged(pkg, userId)) {
+            return result;
+        }
+        if (isLauncherScan(firstIntent(args))) {
+            // 桌面：显示开关开 → 伪造启用态；关 → 保持 2.10.44 的隐藏语义（返回 null）
+            if (JinHookConfig.launcherShowEnabled()) {
+                if (isDisabledByUser(pkg, userId)) {
+                    fakeEnabled(result);
+                }
+                return result;
+            }
+            return LauncherHideHook.isManagedFrozen(pkg, userId) ? null : result;
+        }
+        // 打开方式 / 分享 / 网页链接：网页免解链启动开着就伪造启用态，让链接能落到冻结应用
+        if (JinHookConfig.linkThawEnabled() && isDisabledByUser(pkg, userId)) {
+            fakeEnabled(result);
+        }
+        return result;
+    }
+
+    /** 桌面扫描意图：只看 category（冻结管家 isLauncherScanIntent 同口径，不判 action）。 */
+    private static boolean isLauncherScan(Intent intent) {
+        return intent != null && (intent.hasCategory("android.intent.category.LAUNCHER")
+                || intent.hasCategory("android.intent.category.HOME"));
+    }
+
+    /**
+     * 结果是否「什么都没查到」：null / 空 List / 空 ParceledListSlice 都算。
+     * 冻结管家 isEmpty 只看 List，这里把空切片也算进来——空切片同样代表
+     * 「系统没看到入口」，只放宽触发面、不放宽改写面，安全性质不变。
+     */
+    private static boolean isEmptyResult(Object result) {
+        if (result == null) {
+            return true;
+        }
+        if (result instanceof List) {
+            return ((List<?>) result).isEmpty();
+        }
+        List<?> inner = sliceOf(result);
+        return inner != null && inner.isEmpty();
+    }
+
+    /**
+     * 把查询 flags 补上 MATCH_DISABLED_COMPONENTS，返回改过的参数下标；-1 = 无从下手。
+     * 冻结管家 patch() 同口径：优先找 long flags；没有就取 int 参数，但要跳过最后一个
+     * int——PMS 这族方法签名里最后一个 int 固定是 userId。
+     */
+    private static int orDisabledFlag(Class<?>[] types, Object[] patched) {
+        for (int i = 0; i < types.length; i++) {
+            if (types[i] != long.class || !(patched[i] instanceof Long)) {
+                continue;
+            }
+            patched[i] = ((Long) patched[i]) | MATCH_DISABLED_COMPONENTS;
+            return i;
+        }
+        int lastInt = -1;
+        for (int i = 0; i < types.length; i++) {
+            if (types[i] == int.class) {
+                lastInt = i;
+            }
+        }
+        for (int i = 0; i < types.length; i++) {
+            if (types[i] != int.class || i == lastInt || !(patched[i] instanceof Integer)) {
+                continue;
+            }
+            patched[i] = ((Integer) patched[i]) | MATCH_DISABLED_COMPONENTS;
+            return i;
+        }
+        return -1;
+    }
+
+    /**
+     * 该包在当前用户下是否真的被停用：getApplicationEnabledSetting ∈ {2,3,4}
+     * （DISABLED / DISABLED_USER / DISABLED_UNTIL_USED），冻结管家 isFrozen 同口径。
+     * 只在已命中凚名单之后调用，不会去探测第三方包。
+     */
+    private static boolean isDisabledByUser(String pkg, int userId) {
+        try {
+            Object ipm = Class.forName("android.app.ActivityThread")
+                    .getMethod("getPackageManager").invoke(null);
+            if (ipm == null) {
+                return false;
+            }
+            Object r = ipm.getClass()
+                    .getMethod("getApplicationEnabledSetting", String.class, int.class)
+                    .invoke(ipm, pkg, userId);
+            if (!(r instanceof Integer)) {
+                return false;
+            }
+            int state = (Integer) r;
+            return state == 2 || state == 3 || state == 4;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 当前用户 id：冻结管家这里调 UserHandle.myUserId()。绝不从查询参数里的 int 猜——
+     * vc267 就是拿错了 userId，getApplicationEnabledSetting 对普通包也回 3，
+     * 143 个正常包被判成冻结，整表重建直接把桌面搞崩。
+     */
+    private static int currentUserId() {
+        try {
+            Object r = Class.forName("android.os.UserHandle").getMethod("myUserId").invoke(null);
+            return r instanceof Integer ? (Integer) r : 0;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /**
+     * 伪造启用态：让 PMS 查询的调用方把这个入口当成「可用」。
+     * 冻结管家 fakeEnabled 同口径——enabled=true、ApplicationInfo.enabled=true、
+     * enabledSetting 归 0（隐藏字段，必须反射），并清掉 label/icon 缓存，
+     * 逼桌面重新从包里读真实图标，而不是用缓存里的空图标。
+     */
+    private static void fakeEnabled(Object resolveInfo) {
+        if (resolveInfo == null) {
+            return;
+        }
+        setField(resolveInfo, "labelRes", 0);
+        setField(resolveInfo, "nonLocalizedLabel", null);
+        setField(resolveInfo, "icon", 0);
+        Object ai = activityInfoOf(resolveInfo);
+        if (ai == null) {
+            return;
+        }
+        fakeEnabledActivity(ai);
+        setField(ai, "labelRes", 0);
+        setField(ai, "nonLocalizedLabel", null);
+        setField(ai, "icon", 0);
+    }
+
+    private static void fakeEnabledActivity(Object activity) {
+        setField(activity, "enabled", Boolean.TRUE);
+        Object app = field(activity, "applicationInfo");
+        if (app == null) {
+            return;
+        }
+        setField(app, "enabled", Boolean.TRUE);
+        setField(app, "enabledSetting", 0);
+    }
+
+    /**
+     * 桌面多入口挑一个：① 类名以 .default 结尾（冻结管家第一口径）→
+     * ② 问 PM 这个包的默认启动 Activity → ③ 第一个。
+     */
+    private static Object pickLauncherEntry(String pkg, int userId, List<Object> group) {
+        for (Object item : group) {
+            String name = itemActivityName(item);
+            if (name != null && name.endsWith(".default")) {
+                return item;
+            }
+        }
+        String def = LauncherHideHook.defaultLauncherActivity(pkg, userId);
+        if (def != null && !def.isEmpty()) {
+            for (Object item : group) {
+                if (def.equals(itemActivityName(item))) {
+                    return item;
+                }
+            }
+        }
+        return group.get(0);
+    }
+
+    /** 按原返回类型回包：原本是 ParceledListSlice 就新造一个；造不出来返回 null 表示放弃。 */
+    private static Object wrapLike(Object origin, List<?> rebuilt) {
+        if (origin instanceof List) {
+            return rebuilt;
+        }
+        try {
+            Class<?> slice = Class.forName("android.content.pm.ParceledListSlice",
+                    false, origin.getClass().getClassLoader());
+            return slice.getConstructor(List.class).newInstance(rebuilt);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 条目对应的 ActivityInfo：ResolveInfo 的 public 字段，反射取以免依赖具体实现类。 */
+    private static Object activityInfoOf(Object item) {
+        return item == null ? null : field(item, "activityInfo");
+    }
+
+    private static String itemPackage(Object item) {
+        Object ai = activityInfoOf(item);
+        return ai == null ? null : stringField(ai, "packageName");
+    }
+
+    private static String itemActivityName(Object item) {
+        Object ai = activityInfoOf(item);
+        return ai == null ? null : stringField(ai, "name");
+    }
+
+    private static Object field(Object target, String name) {
+        try {
+            return target.getClass().getField(name).get(target);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String stringField(Object target, String name) {
+        Object v = field(target, name);
+        return v instanceof String ? (String) v : null;
+    }
+
+    private static void setField(Object target, String name, Object value) {
+        try {
+            java.lang.reflect.Field f = target.getClass().getField(name);
+            f.set(target, value);
+        } catch (Throwable ignored) {
+            // 字段被裁剪 / 改了类型都不该影响查询结果
+        }
+    }
+
+    /** unwrapSlice 声明抛 Throwable，这里收成 null（取不到内部 List 就放弃处理）。 */
+    private static List<?> sliceOf(Object r) {
+        try {
+            return LauncherHideHook.unwrapSlice(r);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 桌面扫描意图 + 返回列表里做名单过滤（方向一）。 */
+    private static void filter(Object result, Object[] args) {
         if (result == null) {
             return;
         }
@@ -102,40 +567,14 @@ final class QueryShield {
             return;
         }
         Intent intent = firstIntent(args);
-        if (intent == null || !(intent.hasCategory("android.intent.category.LAUNCHER")
-                || intent.hasCategory("android.intent.category.HOME"))) {
+        if (intent == null || !isLauncherScan(intent)) {
             return;
         }
-        List<?> items = LauncherHideHook.unwrapSlice(result);
+        List<?> items = sliceOf(result);
         if (items == null || items.isEmpty()) {
             return;
         }
         LauncherHideHook.filterManagedItems(items, LauncherHideHook.argsUserId(args));
-    }
-
-    /**
-     * resolveIntent 系（单 ResolveInfo 返回）：名单内已暂停（显示开关关）的入口
-     * 返回 null，桌面当成没有这个入口——工作区恢复流程据此删掉死条目。
-     */
-    private static Object filterSingle(Object result, Object[] args) throws Throwable {
-        if (result == null) {
-            return null;
-        }
-        JinHookConfig.Snapshot snap = JinHookConfig.snapshot();
-        if (snap == null || snap.packages.isEmpty()) {
-            return result;
-        }
-        Intent intent = firstIntent(args);
-        if (intent == null || !(intent.hasCategory("android.intent.category.LAUNCHER")
-                || intent.hasCategory("android.intent.category.HOME"))) {
-            return result;
-        }
-        String pkg = LauncherHideHook.itemPkg(result);
-        if (pkg != null && LauncherHideHook.isManagedFrozen(pkg,
-                LauncherHideHook.argsUserId(args))) {
-            return null;
-        }
-        return result;
     }
 
     /** 参数里第一个 Intent（PMS 查询签名多变，按顺序找）。 */

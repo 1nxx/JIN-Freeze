@@ -26,6 +26,12 @@ final class DoLHook {
     private static final String ACTIVITY_STARTER = "com.android.server.wm.ActivityStarter";
     private static final int FLAG_SUSPENDED = 0x40000000;
     private static final long ENABLE_TIMEOUT_MS = 300L;
+    /**
+     * enable 已改成带 DONT_KILL_APP（JinFreeze.setState），PMS 不再补发
+     * `Killing <pid>: change <pkg>`，所以只需要极短的缓冲等 PMS 内部缓存翻新；
+     * 之前等 300ms 仍会被更晚到达的 kill 打断（实测 369ms），不如从根上不产生 kill。
+     */
+    private static final long ENABLE_SETTLE_MS = 50L;
 
     private DoLHook() {
     }
@@ -72,35 +78,54 @@ final class DoLHook {
         if (JinHookConfig.tombEnabled()) {
             ProcessFreezer.thaw(pkg, targetUser);
         }
-        if (!JinHookConfig.silentOpenEnabled()) {
+        // 解冻放行由三个开关共用：静默打开（点置灰图标）、网页免解链启动
+        // （网页/scheme/推送等任意来源，全局免适配，2.10.45 起），以及「桌面始终显示」
+        // 打开时的桌面图标启动（2.10.46 补：图标既然一直摆着，点开就必须真解冻，
+        // 否则只有 QueryShield 伪造的启用态，系统里包还是停用，凚列表对不上、
+        // 应用退出后进程被杀，再从列表点启动就成了冷启动）
+        boolean launcherStart = isFromLauncher(request, intent);
+        if (!JinHookConfig.silentOpenEnabled() && !JinHookConfig.linkThawEnabled()
+                && !(JinHookConfig.launcherShowEnabled() && launcherStart)) {
             return;
         }
         ActivityInfo activityInfo = (ActivityInfo) getField(request, "activityInfo");
-        if (activityInfo != null && activityInfo.applicationInfo != null) {
+        // 真停用（disable-user）时 QueryShield 会把入口伪造出来给桌面用，activityInfo
+        // 因此可能非空；只按「activityInfo 为空」判断 disable-user 会漏掉这条路，
+        // 表现就是「点开了但没解冻」。这里补一次真实状态查询。
+        boolean disabledNow = !JinFreeze.isEnabledNow(pkg, targetUser);
+        if (activityInfo != null && activityInfo.applicationInfo != null && !disabledNow) {
             ApplicationInfo app = activityInfo.applicationInfo;
             if ((app.flags & FLAG_SUSPENDED) != 0) {
                 // 只清启动用的 suspend 标记，不在 system_server 主线程里做解暂停的重活
                 // （在 ActivityStarter 里同步调 PMS 可能卡死主线程，触发 Watchdog 重启系统）
                 app.flags &= ~FLAG_SUSPENDED;
                 kit.log("DoL 清除 suspend 标记: " + pkg);
-                if (JinHookConfig.silentOpenEnabled()) {
-                    // 静默打开：清标记先放行这次启动，真正解暂停放到后台线程做，
+                {
+                    // 清标记先放行这次启动，真正解暂停放到后台线程做，
                     // 避免在 ActivityStarter 主线程同步调 PMS 造成状态不一致（resume 崩溃/重载）。
                     // 真解冻后应用是非 suspended，可正常启动与播放。
                     JinFreeze.unfreezeNowAsync(pkg, targetUser);
-                    kit.log("静默打开解暂停: " + pkg);
+                    kit.log((JinHookConfig.linkThawEnabled() ? "免解链" : "静默打开")
+                            + "解暂停: " + pkg);
                 }
             }
             return;
         }
-        // 解析不到 ActivityInfo：多半是 disable-user 冻结，先启用再重新解析
-        kit.log("DoL 解冻并重新解析: " + pkg + " user=" + targetUser);
+        // 解析不到 ActivityInfo，或解析到了但系统里仍是停用：disable-user 冻结，
+        // 先真启用再重新解析。只靠 QueryShield 伪造的话，系统状态不变，
+        // 凚列表还显示冻结，应用退出后进程被杀，下次启动就是冷启动。
+        kit.log("DoL 解冻并重新解析: " + pkg + " user=" + targetUser
+                + " disabled=" + disabledNow + " aiNull=" + (activityInfo == null)
+                + " fromLauncher=" + launcherStart);
         JinFreeze.unfreezeNow(pkg, targetUser);
         long deadline = SystemClock.elapsedRealtime() + ENABLE_TIMEOUT_MS;
         while (!JinFreeze.isEnabledNow(pkg, targetUser)
                 && SystemClock.elapsedRealtime() < deadline) {
             SystemClock.sleep(20);
         }
+        // 启用不杀进程后不会再出现「起来又被 kill」，这里只留一点缓冲让 PMS
+        // 的状态同步到解析缓存，避免 resolveActivity 拿到旧的停用态。
+        SystemClock.sleep(ENABLE_SETTLE_MS);
         Object supervisor = getField(starterObj, "mSupervisor");
         Method resolve = null;
         for (Method method : request.getClass().getDeclaredMethods()) {
@@ -114,6 +139,66 @@ final class DoLHook {
             resolve.invoke(request, supervisor);
             kit.log("DoL resolveActivity 完成: " + pkg);
         }
+    }
+
+    /**
+     * 这次启动是不是「从桌面点图标」：callingPackage 是系统当前桌面，或者意图本身就是
+     * 桌面入口（带 CATEGORY_LAUNCHER）。冻结管家没这一步——它在 Launcher 里自己适配入口；
+     * 凚的桌面图标是 QueryShield 伪造出来的，点开时必须在启动路径上补真解冻。
+     */
+    private static boolean isFromLauncher(Object request, Intent intent) {
+        if (intent != null && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            return true;
+        }
+        try {
+            Object caller = getField(request, "callingPackage");
+            if (!(caller instanceof String)) {
+                return false;
+            }
+            String home = homePackage();
+            return home != null && home.equals(caller);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 系统当前桌面包名（PackageManagerInternal.getHomeActivities）；取不到返回 null。 */
+    private static volatile String homePackage;
+    private static volatile boolean homeResolved;
+
+    private static String homePackage() {
+        if (homeResolved) {
+            return homePackage;
+        }
+        homeResolved = true;
+        try {
+            Class<?> localServices = Class.forName("com.android.server.LocalServices");
+            Class<?> pmiClass = Class.forName("android.content.pm.PackageManagerInternal");
+            Object pmi = localServices.getMethod("getService", Class.class).invoke(null, pmiClass);
+            if (pmi == null) {
+                return null;
+            }
+            for (Method method : pmi.getClass().getMethods()) {
+                if (!"getHomeActivities".equals(method.getName())
+                        || method.getParameterCount() != 1) {
+                    continue;
+                }
+                java.util.ArrayList<Object> out = new java.util.ArrayList<>();
+                method.invoke(pmi, out);
+                for (Object info : out) {
+                    Object ai = getField(info, "activityInfo");
+                    Object name = ai == null ? null : getField(ai, "packageName");
+                    if (name instanceof String) {
+                        homePackage = (String) name;
+                        break;
+                    }
+                }
+                break;
+            }
+        } catch (Throwable ignored) {
+            // 查询失败就只认 CATEGORY_LAUNCHER 这一条判据
+        }
+        return homePackage;
     }
 
     /** 同名重载取参数最多的那个（与 Thanox XposedHelpersExt.findMethodWithMostArgs 一致）。 */

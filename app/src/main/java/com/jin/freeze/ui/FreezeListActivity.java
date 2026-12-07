@@ -1013,6 +1013,8 @@ public class FreezeListActivity extends BaseActivity {
     /** render() 生成的绑定快照：滚动复用格子时不再逐次读偏好、采样壁纸。 */
     private Set<String> whitelistSnap;
     private Set<String> tombExemptSnap;
+    /** render() 生成的快照：命中「即停按标签执行」勾选标签的实例键。与模块 tombTarget 的标签口径一致。 */
+    private Set<String> tombTagSnap;
     private boolean whitelistOnSnap;
     private int cellNameColor;
     /** 列表区域左右滑动切标签；布局设置可关。 */
@@ -7017,8 +7019,9 @@ public class FreezeListActivity extends BaseActivity {
 
     private String lspLauncherShowHint() {
         return lspFeatureHint("桌面始终显示冻结应用",
-                "默认关闭：冻结中的应用对桌面隐藏图标；打开后桌面始终显示冻结应用的图标，"
-                        + "点图标走活体解冻直接打开。");
+                "冻结列表的应用冻结后，图标不会消失，可以直接在桌面进行打开；"
+                        + "重启后图标会消失，再打开应用即可。")
+                + "\n·提示:当前仅在HyperOS4通过验证，仅支持自带桌面，其他机型打开不生效，请上传诊断包反馈。";
     }
 
     private String lspLockHint() {
@@ -7036,6 +7039,12 @@ public class FreezeListActivity extends BaseActivity {
     private String lspSilentHint() {
         return lspFeatureHint("静默打开置灰图标",
                 "可以直接打开保留桌面图标时置灰的应用，回后台不再自动暂停。");
+    }
+
+    private String lspLinkThawHint() {
+        return lspFeatureHint("网页免解链启动",
+                "网页可直接唤起冻结中的应用，比如：夸克网盘下载链接可以直接唤起"
+                        + "冻结中的夸克进行打开，省去先去列表打开夸克的操作。");
     }
 
     private String lspNoLaunchBgHint() {
@@ -7582,6 +7591,13 @@ public class FreezeListActivity extends BaseActivity {
                 .putBoolean(KEY_GEEK_MODE, geek)
                 .putBoolean(KEY_GEEK_MODE_CHOSEN, true)
                 .apply();
+        // 极客专属开关联动（2026-12-07）：切普通模式实际关闭并记忆，切回极客恢复。
+        // 必须在 syncAsync 之前做，让 hook 配置一次同步到位
+        if (geek) {
+            SwipeFreeze.restoreGeekOnlyToggles(this);
+        } else {
+            SwipeFreeze.suspendGeekOnlyToggles(this);
+        }
         if (settingsDialog != null) {
             // 设置页正开着：立即按新模式重建，用户能马上看到入口增减
             settingsDialog.dismiss();
@@ -9148,6 +9164,10 @@ public class FreezeListActivity extends BaseActivity {
         // 每个格子都去读偏好、采样壁纸会明显掉帧
         whitelistSnap = whitelistSet();
         tombExemptSnap = SwipeFreeze.tombExemptKeys(this);
+        // 即停标签命中集合：与模块 JinHookConfig.tombTarget/passesTags 同口径，
+        // 列表 v2 标识只给真正会被即停的应用看，避免「没勾标签仍显示 v2」的误判。
+        // null（从未改过标签）= 全选，packagesForTags 内部已按全选展开。
+        tombTagSnap = SwipeFreeze.packagesForTags(this, SwipeFreeze.tombSelectedTags(this));
         whitelistOnSnap = com.jin.freeze.core.Whitelist.enabled(this);
         cellNameColor = wpPageFg(getColor(R.color.text_primary));
         // 选中项被切标签 / 搜索 / 刷新筛掉后立刻取消选中，避免下次点击被当成「第二次点击」
@@ -10196,10 +10216,12 @@ public class FreezeListActivity extends BaseActivity {
             cell.snow.setVisibility(showRow ? View.VISIBLE : View.GONE);
         }
         if (cell.tombBadge != null) {
-            // 即停Lite 标识只给「名单里还没被强冻结且不在豁免名单」的应用看，已冻结的只保留雪花
+            // 即停Lite 标识只给「名单里、命中即停标签、还没被强冻结且不在豁免名单」的应用看。
+            // 标签口径与模块 tombTarget 一致：没勾标签的应用实际不会即停，也不该挂 v2 标识。
             boolean showTomb = tombModeLabel != null && !tombModeLabel.isEmpty()
                     && !it.frozen && !it.hidden && !white
                     && !isTombExemptCached(it)
+                    && isTombTagHitCached(it)
                     && !getPackageName().equals(it.pkg);
             cell.tombBadge.setText(tombModeLabel);
             cell.tombBadge.setVisibility(showTomb ? View.VISIBLE : View.GONE);
@@ -15572,6 +15594,21 @@ public class FreezeListActivity extends BaseActivity {
         return set.contains(key) || set.contains(packagePart(it.pkg)) || set.contains(it.pkg);
     }
 
+    /**
+     * 当前应用是否命中「即停按标签执行」的勾选标签。
+     * 与模块 JinHookConfig.tombTarget → passesTags 同口径：集合来自 SwipeFreeze.packagesForTags，
+     * null（从未改过）内部按全选展开；一个都不勾时集合为空，全部不命中，与执行层「一个都不勾不即停」一致。
+     * 绑定格子时复用 render 快照；快照尚未生成时即时算一次。
+     */
+    private boolean isTombTagHitCached(Item it) {
+        Set<String> set = tombTagSnap;
+        if (set == null) {
+            set = SwipeFreeze.packagesForTags(this, SwipeFreeze.tombSelectedTags(this));
+        }
+        String key = instanceKey(packagePart(it.pkg), it.userId);
+        return set.contains(key) || set.contains(packagePart(it.pkg)) || set.contains(it.pkg);
+    }
+
     private String tagSummaryText(Set<String> selected) {
         List<SwipeFreeze.Tag> tags = SwipeFreeze.allTags(this);
         int total = tags.size();
@@ -15714,6 +15751,11 @@ public class FreezeListActivity extends BaseActivity {
                     ? lockTagSummaryText()
                     : mode == TAG_MODE_BG ? bgTagSummaryText()
                     : mode == TAG_MODE_TOMB ? tombTagSummaryText() : tagSummaryText());
+            // 即停标签改动后立刻重刷列表：v2 标识要按新勾选的标签命中即时更新，
+            // 不能等下次进前台才纠正（半屏面板与主列表是两个实例，各自都要刷新）。
+            if (mode == TAG_MODE_TOMB) {
+                reload();
+            }
             onSettingsSubClosed("tag");
         });
         dialog.show();
@@ -16470,8 +16512,7 @@ public class FreezeListActivity extends BaseActivity {
         final boolean launcherShowInit = SwipeFreeze.launcherShowEnabled(this);
         final LinearLayout launcherShowBox = okRow(R.drawable.ic_action_home,
                 "桌面始终显示冻结应用",
-                "默认关闭：冻结中的应用对桌面隐藏图标；打开后桌面始终显示冻结应用图标"
-                        + "（每个应用只留一个入口）",
+                "冻结后图标不会消失，可直接在桌面打开（重启后消失，再打开应用即可）",
                 launcherShowInit ? "已开启" : "已关闭",
                 launcherShowInit ? getColor(R.color.blue) : null, v -> {
                     boolean to = !SwipeFreeze.launcherShowEnabled(this);
@@ -16537,6 +16578,44 @@ public class FreezeListActivity extends BaseActivity {
                 silentBox.setAlpha(root ? 1f : 0.45f);
                 if (!root) {
                     okSetValue(silentBox, false, null);
+                }
+            });
+        });
+        // 网页免解链启动：网页/scheme/推送等任意来源启动冻结应用都先解冻再放行。
+        // 凚的 DoL 直接 hook system_server 的 startActivity，天生全局免适配，
+        // 不需要像冻结管家那样逐应用登记 scheme 入口
+        final boolean linkThawInit = SwipeFreeze.linkThawEnabled(this);
+        final LinearLayout linkThawBox = okRow(R.drawable.ic_qp_link,
+                "网页免解链启动",
+                "网页可直接唤起冻结中的应用，比如夸克网盘链接直接唤起冻结中的夸克打开",
+                linkThawInit ? "已开启" : "已关闭",
+                linkThawInit ? getColor(R.color.blue) : null, v -> {
+                    boolean to = !SwipeFreeze.linkThawEnabled(this);
+                    Runnable apply = () -> {
+                        SwipeFreeze.setLinkThawEnabled(this, to);
+                        SwipeFreeze.syncAsync(this);
+                        okSetValue(v, to, null);
+                    };
+                    if (to) {
+                        showEnableHint("lsp_link_thaw", lspLinkThawHint(), apply, null);
+                    } else {
+                        apply.run();
+                    }
+                });
+        // 与另外几个开关一致：只有 root 通道能写系统配置，没授权前整行禁用
+        linkThawBox.setEnabled(false);
+        linkThawBox.setAlpha(0.45f);
+        lspBody.addView(linkThawBox);
+        JinApp.IO.execute(() -> {
+            boolean root = SwipeFreeze.hasRoot();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                linkThawBox.setEnabled(root);
+                linkThawBox.setAlpha(root ? 1f : 0.45f);
+                if (!root) {
+                    okSetValue(linkThawBox, false, null);
                 }
             });
         });
@@ -24858,6 +24937,7 @@ public class FreezeListActivity extends BaseActivity {
                 writeDiagFile(new File(cache, "tomb_lite.txt"), TombCapability.buildReport(this));
                 writeDiagFile(new File(cache, "hide_state.txt"), buildDiagHideState());
                 writeDiagFile(new File(cache, "freeze_actions.txt"), buildDiagActions());
+                writeDiagFile(new File(cache, "lsp_channel.txt"), buildDiagLspChannel());
                 writeDiagFile(new File(cache, "说明.txt"), buildDiagReadme());
                 File zip = new File(getCacheDir(), name);
                 zipDiagDir(cache, zip);
@@ -24887,7 +24967,9 @@ public class FreezeListActivity extends BaseActivity {
                                 + "即停Lite 专项（四种方式能力探测、cgroup 布局与可写性、"
                                 + "hook 加载时间、失败原因）、"
                                 + "LSPosed 作用域、隐藏应用真值、Shizuku/Dhizuku 通道、"
-                                + "最近 50 条操作流水（含隐藏操作）。"
+                                + "最近 50 条操作流水（含隐藏操作）、"
+                                + "LSPosed 通道专项（开关真值、hook 装载、冻结应用入口能否解析、"
+                                + "DoL 命中与异常计数）。"
                                 + "\n不收集：账号、IMEI、手机号、通讯录权限；不含名单外的应用。",
                         null, new String[]{"关闭", "复制路径"}, new Runnable[]{null, () -> {
                             android.content.ClipboardManager cm = (android.content.ClipboardManager)
@@ -26050,6 +26132,284 @@ public class FreezeListActivity extends BaseActivity {
     }
 
     /** 包内说明：内容清单 + 隐私边界，发给开发者时可直接看。 */
+    // ---- 诊断包：LSPosed 通道专项（桌面始终显示 / 网页免解链启动） ----
+
+    /**
+     * 用户反馈「开关开了但没效果」时，这份文件要能直接看出断点在哪一段：
+     * 开关没写进配置文件 → hook 没进 system_server → QueryShield 没补出入口 → DoL 没命中启动路径。
+     * 判据全取系统真值：/data/system 里的配置与状态、LSPosedFramework 的装载与命中日志，
+     * 以及 system_server 视角的 resolve-activity（桌面能不能摆出图标，就看这一条）。
+     */
+    private String buildDiagLspChannel() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("凚 LSPosed 通道专项：桌面始终显示冻结图标 / 网页免解链启动\n");
+        sb.append("==========================================================\n");
+        sb.append("生成时间: ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                .format(new Date())).append('\n');
+        sb.append("凚版本: ").append(aboutVersionText()).append('\n');
+        sb.append("原理: 「桌面始终显示」= system_server 里 QueryShield 给 PMS 查询补冻结包入口；\n");
+        sb.append("      「网页免解链」= DoLHook 在 ActivityStarter.executeRequest 上先解冻再放行。\n");
+        sb.append("      两者都要求 LSPosed 作用域包含「系统框架」，且开机时注入成功。\n");
+
+        // ---- 1. 开关真值 ----
+        boolean fileLauncher = false, fileLink = false, fileSuspend = false, fileSilent = false;
+        String tombMode = "";
+        int pkgCount = 0;
+        boolean cfgOk = false;
+        String rawCfg = "";
+        PrivShell.Result cfg = PrivShell.exec("cat /data/system/jin_freeze_list.json 2>&1", 20);
+        rawCfg = cfg == null || cfg.out == null ? "" : cfg.out.trim();
+        if (!rawCfg.isEmpty() && !rawCfg.toLowerCase(Locale.ROOT).contains("no such file")) {
+            try {
+                JSONObject o = new JSONObject(rawCfg);
+                fileLauncher = o.optBoolean("launcher_show", false);
+                fileLink = o.optBoolean("link_thaw", false);
+                fileSuspend = o.optBoolean("suspend", false);
+                fileSilent = o.optBoolean("silent_open", false);
+                tombMode = o.optString("tomb_mode", "");
+                JSONArray pk = o.optJSONArray("packages");
+                pkgCount = pk == null ? 0 : pk.length();
+                cfgOk = true;
+            } catch (Exception e) {
+                sb.append("配置解析失败: ").append(e).append('\n');
+            }
+        }
+        boolean appLauncher = SwipeFreeze.launcherShowEnabled(this);
+        boolean appLink = SwipeFreeze.linkThawEnabled(this);
+
+        sb.append("\n【1. 开关真值】\n");
+        if (!cfgOk) {
+            sb.append("配置文件读不到（/data/system/jin_freeze_list.json）—— LSPosed 侧开关全部不会生效。\n");
+        } else {
+            sb.append("桌面始终显示 launcher_show: 文件=").append(fileLauncher ? "开" : "关")
+                    .append("，App=").append(appLauncher ? "开" : "关")
+                    .append(fileLauncher == appLauncher ? "" : "   ← 不一致").append('\n');
+            sb.append("网页免解链 link_thaw:      文件=").append(fileLink ? "开" : "关")
+                    .append("，App=").append(appLink ? "开" : "关")
+                    .append(fileLink == appLink ? "" : "   ← 不一致").append('\n');
+        }
+        sb.append("相关开关: suspend(保留图标)=").append(fileSuspend)
+                .append("，silent_open(静默打开)=").append(fileSilent)
+                .append("，tomb_mode(即停)=").append(tombMode.isEmpty() ? "关" : tombMode)
+                .append("，名单=").append(pkgCount).append(" 个\n");
+
+        // ---- 2. hook 装载 ----
+        sb.append("\n【2. hook 装载状态】\n");
+        sb.append("LSPosed 模块: ").append(SwipeFreeze.moduleActive() ? "已生效" : "未生效/未检测到").append('\n');
+        PrivShell.Result st = PrivShell.exec("cat /data/system/jin_hook_status 2>&1", 10);
+        String status = st == null || st.out == null ? "" : st.out.trim();
+        sb.append("jin_hook_status: ").append(status.isEmpty() ? "（空/不存在）" : status).append('\n');
+        PrivShell.Result hb = PrivShell.exec("stat -c '修改=%y 大小=%s' /data/system/jin_freeze_hb 2>&1", 10);
+        sb.append("心跳文件: ").append(oneLineDiag(hb, 200)).append('\n');
+
+        sb.append("\n【3. hook 装载与命中日志（LSPosedFramework）】\n");
+        String hookLines = diagLogLines("'QueryShield PMS hook|QueryShield share-restore hook|DoL Hook'", 8, 45);
+        sb.append("装载记录:\n").append(hookLines.isEmpty() ? "  （未见；可能 logcat 已滚动，或 hook 根本没装）\n"
+                : indentDiag(hookLines, 3000)).append('\n');
+        String liveStat = diagLspStat();
+        sb.append("计数（当前 logcat 缓冲区）: ").append(liveStat).append('\n');
+
+        // ---- 4. 桌面始终显示：逐应用验证 ----
+        sb.append("\n【4. 桌面始终显示：逐应用验证】\n");
+        sb.append("判据: 被停用/暂停的名单应用，用系统命令能否解析出 LAUNCHER 入口。\n");
+        sb.append("      能解析 = 桌面能摆出图标；解析不到 = QueryShield 没把入口补上。\n");
+        Set<String> rawKeys = prefs().getStringSet(KEY_PKGS, Collections.emptySet());
+        List<String> keys = new ArrayList<>(rawKeys);
+        Collections.sort(keys);
+        PackageManager pm = getPackageManager();
+        List<String[]> rows = new ArrayList<>();
+        StringBuilder sh = new StringBuilder();
+        for (String key : keys) {
+            // 之前上限只给 12 条，按包名排序取的又全是 a/c 开头的少数应用，
+            // 「12/12 正常」根本代表不了微信/淘宝这类真正在用的包，会给出假阴性。
+            if (rows.size() >= 80) {
+                break;
+            }
+            String pkg = packagePart(key);
+            int uid = userIdPart(key);
+            boolean disabled;
+            boolean suspended = false;
+            try {
+                ApplicationInfo ai = pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES);
+                disabled = !ai.enabled;
+                if (uid == 0) {
+                    try {
+                        suspended = pm.isPackageSuspended(pkg);
+                    } catch (Throwable ignore) {
+                    }
+                }
+            } catch (PackageManager.NameNotFoundException e) {
+                continue;
+            }
+            if (uid != 0) {
+                // 分身：主用户里的同名包可能还是启用的，分身自己却已停用。
+                // 本地查不到分身状态，一律收进样本，让下面的 --user 查询说话。
+                disabled = true;
+            }
+            if (!disabled && !suspended) {
+                continue;
+            }
+            // 带 MATCH_DISABLED_COMPONENTS 才能看到停用包自己的入口，用来区分
+            // 「这应用本来就没桌面图标」和「有图标但被停用藏了」。
+            boolean hasEntry;
+            try {
+                Intent probe = new Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg);
+                hasEntry = !pm.queryIntentActivities(probe,
+                        PackageManager.MATCH_DISABLED_COMPONENTS
+                                | PackageManager.MATCH_UNINSTALLED_PACKAGES).isEmpty();
+            } catch (Throwable t) {
+                hasEntry = false;
+            }
+            rows.add(new String[]{key, disabled ? "停用" : "暂停", hasEntry ? "有" : "无", ""});
+            sh.append("echo '@@").append(key).append("'; ")
+                    .append("cmd package resolve-activity --brief")
+                    .append(uid != 0 ? " --user " + uid : "")
+                    .append(" -a android.intent.action.MAIN ")
+                    .append("-c android.intent.category.LAUNCHER ").append(pkg)
+                    .append(" 2>&1 | tail -1; ");
+        }
+        if (rows.isEmpty()) {
+            sb.append("名单里没有被停用/暂停的应用，无需验证（先冻结一个再看）。\n");
+        } else {
+            if (sh.length() > 0) {
+                PrivShell.Result rr = PrivShell.exec(sh.toString(), 45);
+                String out = rr == null || rr.out == null ? "" : rr.out;
+                int idx = -1;
+                for (String line : out.split("\r?\n")) {
+                    String t = line.trim();
+                    if (t.startsWith("@@")) {
+                        idx++;
+                        if (idx < rows.size()) {
+                            rows.get(idx)[3] = "";
+                        }
+                    } else if (idx >= 0 && idx < rows.size() && !t.isEmpty()
+                            && rows.get(idx)[3].isEmpty()) {
+                        rows.get(idx)[3] = t;
+                    }
+                }
+            }
+            int real = 0, good = 0, bad = 0;
+            for (String[] row : rows) {
+                boolean hasEntry = "有".equals(row[2]);
+                String resolved = row[3];
+                boolean ok = resolved != null && resolved.contains("/");
+                String verdict = !hasEntry ? "本身无桌面入口（不算问题）"
+                        : ok ? "正常：系统能解析到入口" : "异常：QueryShield 没补上入口";
+                if (hasEntry) {
+                    real++;
+                    if (ok) {
+                        good++;
+                    } else {
+                        bad++;
+                    }
+                }
+                sb.append("  ").append(row[0]).append(" | ").append(row[1])
+                        .append(" | 原有入口=").append(row[2])
+                        .append(" | 系统查询=").append(resolved == null || resolved.isEmpty() ? "空" : resolved)
+                        .append(" | ").append(verdict).append('\n');
+            }
+            sb.append("汇总: 有桌面入口的冻结应用 ").append(real)
+                    .append(" 个，补入口成功 ").append(good)
+                    .append("，失败 ").append(bad).append('\n');
+            if (!fileLauncher) {
+                sb.append("注: 开关当前是关的，上面失败属正常；只有「开」的时候才要求能解析到入口。\n");
+            }
+        }
+
+        // ---- 5. 网页免解链证据 ----
+        sb.append("\n【5. 网页免解链：DoL 启动路径证据】\n");
+        sb.append("只看「点了一次」之后的记录：解冻并重新解析 = 命中；resolveActivity 完成 = 放行成功。\n");
+        String dolLines = diagLogLines("'DoL '", 15, 45);
+        sb.append(dolLines.isEmpty() ? "  （当前 logcat 里没有 DoL 记录：可能开关没开，或这次启动没走 hook）\n"
+                : indentDiag(dolLines, 3000)).append('\n');
+
+        // ---- 6. 结论与建议 ----
+        sb.append("\n【6. 结论】\n");
+        boolean qsLoaded = hookLines.contains("QueryShield PMS hook");
+        boolean dolLoaded = hookLines.contains("DoL Hook");
+        int dolN = 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("解冻=(\\d+)").matcher(liveStat);
+        if (m.find()) {
+            try {
+                dolN = Integer.parseInt(m.group(1));
+            } catch (NumberFormatException ignore) {
+            }
+        }
+        // 「装载记录」只在开机时打一次，5 分钟内必然被 logcat 冲掉。
+        // 所以不能拿它判死，要看当前缓冲区里的命中计数：有命中就证明 hook 在跑。
+        int qsN = 0;
+        java.util.regex.Matcher mq = java.util.regex.Pattern.compile("补入口=(\\d+)").matcher(liveStat);
+        if (mq.find()) {
+            try {
+                qsN = Integer.parseInt(mq.group(1));
+            } catch (NumberFormatException ignore) {
+            }
+        }
+        boolean dolHit = dolN > 0;
+        if (!qsLoaded) {
+            sb.append(qsN > 0
+                    ? "· QueryShield: 装载日志已滚出缓冲区，但当前有 " + qsN
+                    + " 次补入口记录 → hook 在工作，不是没装上。\n"
+                    : "· QueryShield: 既无装载记录也无补入口记录 → 可能没装进 system_server。\n");
+        }
+        if (!dolLoaded) {
+            sb.append(dolHit
+                    ? "· DoLHook: 装载日志已滚出缓冲区，但当前有 " + dolN
+                    + " 次解冻记录 → hook 在工作。\n"
+                    : "· DoLHook: 既无装载记录也无解冻记录 → 免解链拿不到启动事件。\n");
+        }
+        if (!qsLoaded && qsN == 0 || !dolLoaded && dolN == 0) {
+            sb.append("  先确认 LSPosed 作用域勾了「系统框架」，再重启；重启后 1 分钟内复现并导出诊断包。\n");
+        }
+        if (qsN > 0) {
+            sb.append("· 补入口有记录但仍看不到图标 → 不是 PMS 层的问题，属桌面没刷新：\n"
+                    + "  重启桌面（或重启手机等 1 分钟）再看；仍不行请把「桌面版本」和桌面类型一起报上来。\n");
+        }
+        if (dolHit && !fileLink) {
+            sb.append("· 有解冻记录但 link_thaw 是关的 → 那是「桌面始终显示」或静默打开触发的解冻，不算免解链。\n");
+        }
+        sb.append("· 判定顺序: 1 开关真值 → 2 hook 装载 → 4 逐应用入口 → 5 DoL 命中。\n");
+        sb.append("· 复现动作要在导出前 5 分钟内完成，否则 logcat 缓冲区可能已经滚掉。\n");
+        return sb.toString();
+    }
+
+    /** logcat 里 grep 指定行（诊断用）；失败返回空串。 */
+    private static String diagLogLines(String grepExpr, int tail, int timeout) {
+        PrivShell.Result r = PrivShell.exec("logcat -d 2>/dev/null | grep -E " + grepExpr
+                + " | tail -" + tail, timeout);
+        if (r == null || r.out == null) {
+            return "";
+        }
+        String s = r.out.trim();
+        return s.isEmpty() ? "" : s;
+    }
+
+    /** DoL / QueryShield 的命中计数（一次扫描 logcat 缓冲区，避免反复全量 grep）。 */
+    private static String diagLspStat() {
+        String awk = "/DoL 解冻并重新解析/{a++} /DoL resolveActivity 完成/{b++} "
+                + "/DoL 清除 suspend 标记/{e++} /DoL 异常/{c++} /QueryShield restore/{d++} "
+                + "END{printf \"解冻=%d 重新解析=%d 清suspend=%d 异常=%d 补入口=%d\", a, b, e, c, d}";
+        PrivShell.Result r = PrivShell.exec("logcat -d 2>/dev/null | grep -E 'DoL |QueryShield ' | awk '"
+                + awk + "'", 45);
+        if (r == null || r.out == null || r.out.trim().isEmpty()) {
+            return "（无记录）";
+        }
+        return r.out.trim();
+    }
+
+    /** 诊断文本缩进两格，便于在 txt 里看清层级。 */
+    private static String indentDiag(String text, int max) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String line : cutDiagText(text, max).split("\r?\n")) {
+            sb.append("  ").append(line).append('\n');
+        }
+        return sb.toString();
+    }
+
     private static String buildDiagReadme() {
         return "凚 诊断包\n"
                 + "==========\n\n"
@@ -26069,11 +26429,17 @@ public class FreezeListActivity extends BaseActivity {
                 + "                     附 hook 侧自动冻结流水（锁屏/划卡，每次批量 1 行汇总 + 失败明细）\n"
                 + "8. theme_icon.txt    主题图标专项：默认桌面、主题/图标包版本、主题相关 Settings 键；\n"
                 + "                     名单内最多 6 个应用的 192×192 图标 PNG\n"
-                + "                     （icon_<包名>_theme.png / icon_<包名>_system.png）\n\n"
+                + "                     （icon_<包名>_theme.png / icon_<包名>_system.png）\n"
+                + "9. lsp_channel.txt   LSPosed 通道专项（桌面始终显示 / 网页免解链启动）：\n"
+                + "                     开关文件真值与 App 值是否一致、hook 是否装载（PMS hook / DoL hook）、\n"
+                + "                     冻结应用能否被系统解析出桌面入口（逐个 resolve-activity）、\n"
+                + "                     DoL 命中/异常/补入口计数与最近原文\n\n"
                 + "排查顺序建议：\n"
                 + "· 「没自动冻结」→ 先看 5 的配置文件/心跳/作用域，再看 3 的 JinLockFreeze/JinLite 命中行；\n"
                 + "· 「冻结了但不是暂停」→ 看 5 的 enabled设置/suspended，区分停用与暂停；\n"
                 + "· 「置灰图标点不开 / 回后台又被暂停」→ 看 5 的 dol/silent_open 与 3 的 DoL 日志；\n"
+                + "· 「桌面不显示冻结图标」→ 看 9 的开关真值、hook 装载、逐应用入口解析结果；\n"
+                + "· 「网页唤不起冻结应用」→ 看 9 的 DoL 命中计数与最近 DoL 原文；\n"
                 + "· 「隐藏没生效 / 自己冒出来」→ 看 6 的通道可用性与账本真值（系统位 vs 用户意图）；\n"
                 + "· 「操作失败」→ 看 7 的通道与退出码，定位是哪个入口失败。\n\n"
                 + "不收集：账号、IMEI、手机号、通讯录权限；\n"

@@ -611,10 +611,17 @@ final class JinFreeze {
             android.util.Log.w("JinSwipeFreeze", "找不到 setApplicationEnabledSetting");
             return false;
         }
+        // 启用时带 DONT_KILL_APP：disable → enable 会触发 PMS 的包变更 kill
+        // （logcat：`Killing <pid> (adj 0): change <pkg>`），这次 kill 是异步的，
+        // 常在新进程刚被拉起后到达，把刚启动的进程一起杀掉，
+        // 表现就是「桌面点冻结图标第一次没反应、第二次才起来」。
+        // 冻结（disable）时仍照常杀进程，不能带这个标志。
+        int flags = state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                ? PackageManager.DONT_KILL_APP : 0;
         Object[] raw = {
                 pkg,
                 state,
-                0,
+                flags,
                 userId,
                 CALLER,
                 0,

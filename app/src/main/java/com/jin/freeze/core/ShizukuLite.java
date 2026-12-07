@@ -24,11 +24,11 @@ public final class ShizukuLite {
 
     /** 与 SwipeFreeze 同一份偏好文件，不新建存储。 */
     private static final String PREFS = "freeze_list";
-    private static final String KEY_SWIPE = "sz_swipe_enabled";
-    private static final String KEY_LOCK = "sz_lock_enabled";
+    public static final String KEY_SWIPE = "sz_swipe_enabled";
+    public static final String KEY_LOCK = "sz_lock_enabled";
     private static final String KEY_DELAY = "sz_lock_delay";
     /** 应用回后台定时冻结：开关与延时（秒）。 */
-    private static final String KEY_BG = "sz_bg_enabled";
+    public static final String KEY_BG = "sz_bg_enabled";
     private static final String KEY_BG_DELAY = "sz_bg_delay";
     private static final String KEY_KEEP_ICON = "keep_launcher_icon";
 

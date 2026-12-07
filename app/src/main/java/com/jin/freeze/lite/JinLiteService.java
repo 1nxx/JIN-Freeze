@@ -698,19 +698,23 @@ public class JinLiteService extends IJinLite.Stub {
     /** 查隐藏应用必须带 MATCH_UNINSTALLED_PACKAGES，否则系统查不到被隐藏的包。 */
     private static final long MATCH_UNINSTALLED = 0x00002000L;
 
-    /** IPackageManager.setApplicationEnabledSetting(pkg, state, 0, userId, callingPackage, 0)。 */
+    /** IPackageManager.setApplicationEnabledSetting(pkg, state, flags, userId, callingPackage, 0)。 */
     private void setEnabled(String pkg, int userId, boolean enabled) {
         try {
             Object pm = packageManager();
             int state = enabled
                     ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                     : PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER;
+            // 与 Xposed 侧 JinFreeze.setState 同一口径：启用时带 DONT_KILL_APP，
+            // 否则 disable → enable 触发的 PMS 包变更 kill 会晚到，把刚拉起的进程一起杀，
+            // 表现就是「桌面点冻结图标第一次没反应、第二次才起来」。冻结仍照常杀进程。
+            int flags = enabled ? PackageManager.DONT_KILL_APP : 0;
             Method method = findMethod(pm, "setApplicationEnabledSetting", 5, 6);
             if (method == null) {
                 lastEvent = "无 setApplicationEnabledSetting";
                 return;
             }
-            method.invoke(pm, adapt(new Object[]{pkg, state, 0, userId, SELF_PKG, 0},
+            method.invoke(pm, adapt(new Object[]{pkg, state, flags, userId, SELF_PKG, 0},
                     method.getParameterTypes()));
         } catch (Throwable t) {
             lastEvent = "setEnabled 失败:" + t;
